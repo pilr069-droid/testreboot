@@ -1,0 +1,723 @@
+﻿import base64
+import datetime as dt
+import io
+import json
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+import httpx
+from telegram import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    LabeledPrice,
+    ReplyKeyboardMarkup,
+    Update,
+)
+from telegram.error import NetworkError, TimedOut
+from telegram.ext import (
+    Application,
+    ApplicationBuilder,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    PreCheckoutQueryHandler,
+    filters,
+)
+from telegram.request import HTTPXRequest
+
+BASE_DIR = Path(__file__).resolve().parent
+ENV_PATH = BASE_DIR / ".env"
+STATE_PATH = BASE_DIR / "bot_state.json"
+load_dotenv(dotenv_path=ENV_PATH, override=True)
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+ADMIN_USERNAME = (
+    os.getenv("ADMIN_USERNAME", "kmmbog").lstrip("@").strip().lower()
+)
+ADMIN_ID_RAW = os.getenv("ADMIN_ID", "").strip()
+ADMIN_ID = int(ADMIN_ID_RAW) if ADMIN_ID_RAW.isdigit() else None
+
+if not BOT_TOKEN or not GEMINI_API_KEY:
+  raise RuntimeError(
+      f"Не заданы BOT_TOKEN или GEMINI_API_KEY в файле {ENV_PATH}"
+  )
+
+MODELS = {
+    "flash": ("Flash Lite 3.1", "gemini-3.1-flash-lite"),
+    "gemini_3_8": ("Gemini 3.8 Flash", "gemini-3.8-flash"),
+    "flash_3_5": ("Gemini 3.5 Flash", "gemini-3.5-flash"),
+    "nano_banana": ("Nano Banana 2.1", "gemini-nano-banana-2.1"),
+    "nano_banana_pro": ("Nano Banana Pro", "nano-banana-pro-preview"),
+}
+
+DEFAULT_MODEL = "flash"
+FALLBACK_MODELS = [
+    "gemini-3.1-flash-lite",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+]
+MAX_HISTORY = 10
+REQUEST_TIMEOUT = 12.0
+
+PLANS = {
+    "plan_3d": {"title": "Подписка на 3 дня", "days": 3, "stars": 10},
+    "plan_7d": {"title": "Подписка на 7 дней", "days": 7, "stars": 15},
+    "plan_30d": {"title": "Подписка на 30 дней", "days": 30, "stars": 50},
+}
+
+DEFAULT_PROMOS = {
+    "START7": {"days": 7, "max_uses": 500, "used_by": []},
+}
+
+
+def load_state() -> dict:
+  default = {
+      "users": {},
+      "promos": {k: dict(v, used_by=[]) for k, v in DEFAULT_PROMOS.items()},
+      "total_stars": 0,
+  }
+  if not STATE_PATH.exists():
+    return default
+  try:
+    data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+      return default
+    data.setdefault("users", {})
+    data.setdefault("promos", {})
+    data.setdefault("total_stars", 0)
+    for k, v in DEFAULT_PROMOS.items():
+      data["promos"].setdefault(k, dict(v, used_by=[]))
+    return data
+  except Exception:
+    return default
+
+
+def save_state(state: dict) -> None:
+  STATE_PATH.write_text(
+      json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
+  )
+
+
+DB = load_state()
+
+
+def is_admin(update: Update) -> bool:
+  user = update.effective_user
+  if not user:
+    return False
+  if ADMIN_ID is not None and user.id == ADMIN_ID:
+    return True
+  if user.username and user.username.strip().lower() == ADMIN_USERNAME:
+    return True
+  return False
+
+
+def get_user(user_id: int, username: str | None = None) -> dict:
+  key = str(user_id)
+  users = DB["users"]
+  if key not in users:
+    users[key] = {
+        "username": username or "",
+        "model": DEFAULT_MODEL,
+        "history": [],
+        "sub_until": None,
+        "awaiting": None,
+        "requests_count": 0,
+    }
+    save_state(DB)
+  u = users[key]
+  if username:
+    u["username"] = username
+  if u.get("model") not in MODELS:
+    u["model"] = DEFAULT_MODEL
+  u.setdefault("history", [])
+  u.setdefault("sub_until", None)
+  u.setdefault("awaiting", None)
+  u.setdefault("requests_count", 0)
+  return u
+
+
+def parse_dt(iso_str: str | None) -> dt.datetime | None:
+  if not iso_str:
+    return None
+  try:
+    parsed = dt.datetime.fromisoformat(iso_str)
+    if parsed.tzinfo is None:
+      return parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed
+  except Exception:
+    return None
+
+
+def has_active_sub(user: dict) -> bool:
+  until = parse_dt(user.get("sub_until"))
+  return until is not None and until > dt.datetime.now(dt.timezone.utc)
+
+
+def grant_days(user: dict, days: int) -> dt.datetime:
+  now = dt.datetime.now(dt.timezone.utc)
+  current = parse_dt(user.get("sub_until"))
+  base = current if (current and current > now) else now
+  new_until = base + dt.timedelta(days=days)
+  user["sub_until"] = new_until.isoformat()
+  save_state(DB)
+  return new_until
+
+
+def format_sub_status(user: dict) -> str:
+  until = parse_dt(user.get("sub_until"))
+  now = dt.datetime.now(dt.timezone.utc)
+  if until and until > now:
+    left = until - now
+    days_left = max(1, left.days + (1 if left.seconds > 0 else 0))
+    return (
+        f"Активна до {until.strftime('%d.%m.%Y %H:%M UTC')} (~{days_left} дн.)"
+    )
+  return "Неактивна"
+
+
+def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
+  rows = [
+      [KeyboardButton("🤖 Модель"), KeyboardButton("🧹 Очистить память")],
+      [KeyboardButton("⭐ Тарифы"), KeyboardButton("🎟 Промокод")],
+      [KeyboardButton("👤 Профиль"), KeyboardButton("📋 Модели API")],
+  ]
+  if is_admin(update):
+    rows.append([KeyboardButton("🛠 Админ-панель")])
+  return ReplyKeyboardMarkup(rows, resize_keyboard=True)
+
+
+def models_inline_keyboard(current_key: str) -> InlineKeyboardMarkup:
+  buttons = []
+  for key, (label, _) in MODELS.items():
+    prefix = "✅ " if key == current_key else ""
+    buttons.append([
+        InlineKeyboardButton(f"{prefix}{label}", callback_data=f"set_model:{key}")
+    ])
+  return InlineKeyboardMarkup(buttons)
+
+
+def plans_inline_keyboard() -> InlineKeyboardMarkup:
+  return InlineKeyboardMarkup([
+      [InlineKeyboardButton("⚡ 3 дня — 10 ⭐", callback_data="buy:plan_3d")],
+      [InlineKeyboardButton("🔥 7 дней — 15 ⭐", callback_data="buy:plan_7d")],
+      [InlineKeyboardButton("👑 30 дней — 50 ⭐", callback_data="buy:plan_30d")],
+  ])
+
+
+def admin_inline_keyboard() -> InlineKeyboardMarkup:
+  return InlineKeyboardMarkup([
+      [InlineKeyboardButton("📊 Статистика", callback_data="adm:stats")],
+      [InlineKeyboardButton("➕ Создать промокод", callback_data="adm:new_promo")],
+      [InlineKeyboardButton("🎁 Выдать дни юзеру", callback_data="adm:grant_days")],
+  ])
+
+
+def get_http_client(context: ContextTypes.DEFAULT_TYPE) -> httpx.AsyncClient:
+  client = context.application.bot_data.get("http_client")
+  if client is None or client.is_closed:
+    client = httpx.AsyncClient(timeout=REQUEST_TIMEOUT)
+    context.application.bot_data["http_client"] = client
+  return client
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  user["awaiting"] = None
+  save_state(DB)
+  model_label = MODELS[user["model"]][0]
+  text = (
+      "✨ AI Studio Bot\n\n"
+      f"🤖 Модель: {model_label}\n"
+      f"💎 Подписка: {format_sub_status(user)}\n\n"
+      "Используй кнопки внизу или напиши запрос."
+  )
+  await update.message.reply_text(text, reply_markup=main_keyboard(update))
+
+
+async def show_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  model_label = MODELS[user["model"]][0]
+  text = (
+      "👤 Профиль\n\n"
+      f"🆔 ID: {update.effective_user.id}\n"
+      f"🤖 Модель: {model_label}\n"
+      f"💎 Подписка: {format_sub_status(user)}\n"
+      f"💬 Память: {len(user['history'])}/{MAX_HISTORY}\n"
+      f"⚡ Запросов: {user['requests_count']}"
+  )
+  await update.message.reply_text(text, reply_markup=main_keyboard(update))
+
+
+async def show_plans(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  text = (
+      "⭐ Тарифы подписки (Telegram Stars)\n\n"
+      f"Статус: {format_sub_status(user)}\n\n"
+      "• 3 дня — 10 ⭐\n"
+      "• 7 дней — 15 ⭐\n"
+      "• 30 дней — 50 ⭐\n\n"
+      "Выбери тариф кнопкой ниже:"
+  )
+  await update.message.reply_text(text, reply_markup=plans_inline_keyboard())
+
+
+async def send_plan_invoice(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, plan_key: str
+):
+  plan = PLANS.get(plan_key)
+  if not plan:
+    return
+  await context.bot.send_invoice(
+      chat_id=update.effective_chat.id,
+      title=plan["title"],
+      description=(
+          f"Доступ к моделям Gemini и генерации изображений на {plan['days']}"
+          " дн."
+      ),
+      payload=f"sub:{plan_key}",
+      provider_token="",
+      currency="XTR",
+      prices=[LabeledPrice(label=plan["title"], amount=plan["stars"])],
+  )
+
+
+async def precheckout_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  query = update.pre_checkout_query
+  if query.invoice_payload.startswith("sub:"):
+    plan_key = query.invoice_payload.split(":", 1)[1]
+    if plan_key in PLANS:
+      await query.answer(ok=True)
+      return
+  await query.answer(ok=False, error_message="Некорректный платёж.")
+
+
+async def successful_payment_handler(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+  sp = update.message.successful_payment
+  if not sp or not sp.invoice_payload.startswith("sub:"):
+    return
+  plan_key = sp.invoice_payload.split(":", 1)[1]
+  plan = PLANS.get(plan_key)
+  if not plan:
+    return
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  new_until = grant_days(user, plan["days"])
+  DB["total_stars"] = int(DB.get("total_stars", 0)) + int(sp.total_amount)
+  save_state(DB)
+  await update.message.reply_text(
+      f"🎉 Оплата прошла!\n\n"
+      f"Начислено: +{plan['days']} дн. ({sp.total_amount} ⭐)\n"
+      f"Подписка до: {new_until.strftime('%d.%m.%Y %H:%M UTC')}",
+      reply_markup=main_keyboard(update),
+  )
+
+
+async def prompt_promo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  user["awaiting"] = "promo"
+  save_state(DB)
+  await update.message.reply_text(
+      '🎟 Введи промокод следующим сообщением (или напиши "отмена"):'
+  )
+
+
+def apply_promo(user_id: int, code_raw: str) -> tuple[bool, str]:
+  code = code_raw.strip().upper()
+  promo = DB.setdefault("promos", {}).get(code)
+  if not promo:
+    return False, "❌ Промокод не найден."
+  used_by = promo.setdefault("used_by", [])
+  uid_str = str(user_id)
+  if uid_str in used_by:
+    return False, "⚠️ Ты уже активировал этот промокод."
+  if len(used_by) >= int(promo.get("max_uses", 1)):
+    return False, "😔 Лимит активаций промокода исчерпан."
+  days = int(promo.get("days", 1))
+  used_by.append(uid_str)
+  user = get_user(user_id)
+  new_until = grant_days(user, days)
+  save_state(DB)
+  return (
+      True,
+      f"🎉 Промокод {code} активирован! +{days} дн. (до"
+      f" {new_until.strftime('%d.%m.%Y %H:%M UTC')}).",
+  )
+
+
+async def choose_model(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  await update.message.reply_text(
+      "🤖 Выбери модель:", reply_markup=models_inline_keyboard(user["model"])
+  )
+
+
+async def clear_history(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  user["history"] = []
+  save_state(DB)
+  await update.message.reply_text(
+      "🧹 История диалога очищена.", reply_markup=main_keyboard(update)
+  )
+
+
+async def list_available_models(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+  client = get_http_client(context)
+  url = "https://generativelanguage.googleapis.com/v1beta/models"
+  try:
+    resp = await client.get(url, params={"key": GEMINI_API_KEY}, timeout=15.0)
+  except Exception as e:
+    await update.message.reply_text(
+        f"⚠️ Не удалось загрузить список моделей: {type(e).__name__}"
+    )
+    return
+  if resp.status_code != 200:
+    await update.message.reply_text(
+        f"Ошибка ключа ({resp.status_code}): {resp.text[:400]}"
+    )
+    return
+  data = resp.json()
+  names = [
+      m["name"].replace("models/", "")
+      for m in data.get("models", [])
+      if "generateContent" in m.get("supportedGenerationMethods", [])
+  ]
+  await update.message.reply_text(
+      "📋 Доступные модели:\n" + "\n".join(names[:30])
+  )
+
+
+async def show_admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  if not is_admin(update):
+    await update.message.reply_text("⛔ Доступ только для администратора.")
+    return
+  await update.message.reply_text(
+      "🛠 Панель администратора @kmmbog", reply_markup=admin_inline_keyboard()
+  )
+
+
+async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  query = update.callback_query
+  await query.answer()
+  data = query.data or ""
+  user = get_user(query.from_user.id, query.from_user.username)
+
+  if data.startswith("set_model:"):
+    model_key = data.split(":", 1)[1]
+    if model_key in MODELS:
+      user["model"] = model_key
+      save_state(DB)
+      await query.edit_message_text(
+          f"🤖 Модель: {MODELS[model_key][0]}",
+          reply_markup=models_inline_keyboard(model_key),
+      )
+    return
+
+  if data.startswith("buy:"):
+    plan_key = data.split(":", 1)[1]
+    await send_plan_invoice(update, context, plan_key)
+    return
+
+  if data.startswith("adm:"):
+    if not is_admin(update):
+      await query.edit_message_text("⛔ Нет доступа.")
+      return
+    action = data.split(":", 1)[1]
+    if action == "stats":
+      users = DB.get("users", {})
+      active_cnt = sum(1 for u in users.values() if has_active_sub(u))
+      total_reqs = sum(int(u.get("requests_count", 0)) for u in users.values())
+      text = (
+          "📊 Статистика\n\n"
+          f"👥 Пользователей: {len(users)}\n"
+          f"💎 Активных подписок: {active_cnt}\n"
+          f"⭐ Всего звёзд: {DB.get('total_stars', 0)}\n"
+          f"⚡ Запросов к AI: {total_reqs}"
+      )
+      await query.edit_message_text(text, reply_markup=admin_inline_keyboard())
+    elif action == "new_promo":
+      user["awaiting"] = "admin_new_promo"
+      save_state(DB)
+      await query.edit_message_text(
+          "➕ Отправь: КОД ДНИ ЛИМИТ\nНапример: VIP14 14 100"
+      )
+    elif action == "grant_days":
+      user["awaiting"] = "admin_grant_days"
+      save_state(DB)
+      await query.edit_message_text(
+          "🎁 Отправь: USER_ID ДНИ\nНапример: 123456789 30"
+      )
+
+
+async def _call_gemini_once(
+    client: httpx.AsyncClient, model_id: str, payload: dict
+) -> dict:
+  url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
+  resp = await client.post(url, params={"key": GEMINI_API_KEY}, json=payload)
+  resp.raise_for_status()
+  return resp.json()
+
+
+def _parse_gemini_response(data: dict) -> tuple[str, list[bytes]]:
+  candidates = data.get("candidates", [])
+  parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
+  texts: list[str] = []
+  images: list[bytes] = []
+  for part in parts:
+    if "text" in part and part["text"]:
+      texts.append(part["text"])
+    inline = part.get("inlineData") or part.get("inline_data")
+    if inline and inline.get("data"):
+      images.append(base64.b64decode(inline["data"]))
+  return "".join(texts).strip(), images
+
+
+async def ask_gemini(
+    client: httpx.AsyncClient, model_id: str, history: list[dict]
+) -> tuple[str, list[bytes], str | None]:
+  contents = [
+      {"role": item["role"], "parts": [{"text": item["content"]}]}
+      for item in history
+  ]
+  payload = {"contents": contents}
+  try:
+    data = await _call_gemini_once(client, model_id, payload)
+    text, images = _parse_gemini_response(data)
+    return text, images, None
+  except httpx.HTTPStatusError as e:
+    status = e.response.status_code
+    if status == 429:
+      return (
+          "⏳ Лимит запросов (429). Подожди немного или смени модель.",
+          [],
+          None,
+      )
+    if status in (502, 503, 504):
+      for fb_model in FALLBACK_MODELS:
+        if fb_model == model_id:
+          continue
+        try:
+          data = await _call_gemini_once(client, fb_model, payload)
+          text, images = _parse_gemini_response(data)
+          return text, images, fb_model
+        except Exception:
+          continue
+      return (
+          f"🔴 Серверы Google сейчас перегружены ({status}) по основной и"
+          " запасным моделям.",
+          [],
+          None,
+      )
+    raise
+  except httpx.TimeoutException:
+    for fb_model in FALLBACK_MODELS:
+      if fb_model == model_id:
+        continue
+      try:
+        data = await _call_gemini_once(client, fb_model, payload)
+        text, images = _parse_gemini_response(data)
+        return text, images, fb_model
+      except Exception:
+        continue
+    return (
+        "⏱️ Превышено время ожидания ответа от API. Попробуй ещё раз.",
+        [],
+        None,
+      )
+
+
+MENU_BUTTONS = {
+    "🤖 Модель": choose_model,
+    "🧹 Очистить память": clear_history,
+    "⭐ Тарифы": show_plans,
+    "🎟 Промокод": prompt_promo,
+    "👤 Профиль": show_profile,
+    "📋 Модели API": list_available_models,
+    "🛠 Админ-панель": show_admin_panel,
+}
+
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  if not update.message or not update.message.text:
+    return
+  user_id = update.effective_user.id
+  user_text = update.message.text.strip()
+  user = get_user(user_id, update.effective_user.username)
+
+  if user_text in MENU_BUTTONS:
+    user["awaiting"] = None
+    save_state(DB)
+    await MENU_BUTTONS[user_text](update, context)
+    return
+
+  awaiting = user.get("awaiting")
+  if awaiting:
+    user["awaiting"] = None
+    save_state(DB)
+    if user_text.lower() in ("отмена", "/cancel", "cancel"):
+      await update.message.reply_text(
+          "Отменено.", reply_markup=main_keyboard(update)
+      )
+      return
+    if awaiting == "promo":
+      _, msg = apply_promo(user_id, user_text)
+      await update.message.reply_text(msg, reply_markup=main_keyboard(update))
+      return
+    if awaiting == "admin_new_promo" and is_admin(update):
+      parts = user_text.split()
+      if len(parts) >= 2 and parts[1].lstrip("-").isdigit():
+        code = parts[0].upper()
+        days = int(parts[1])
+        max_uses = (
+            int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 100
+        )
+        DB.setdefault("promos", {})[code] = {
+            "days": days,
+            "max_uses": max_uses,
+            "used_by": [],
+        }
+        save_state(DB)
+        await update.message.reply_text(
+            f"✅ Промокод {code} создан: +{days} дн., лимит {max_uses}.",
+            reply_markup=main_keyboard(update),
+        )
+      else:
+        await update.message.reply_text(
+            "⚠️ Формат: КОД ДНИ ЛИМИТ", reply_markup=main_keyboard(update)
+        )
+      return
+    if awaiting == "admin_grant_days" and is_admin(update):
+      parts = user_text.split()
+      if len(parts) == 2 and parts[0].isdigit() and parts[1].lstrip("-").isdigit():
+        target_uid = int(parts[0])
+        days = int(parts[1])
+        until = grant_days(get_user(target_uid), days)
+        await update.message.reply_text(
+            f"✅ Юзеру {target_uid}: +{days} дн. (до"
+            f" {until.strftime('%d.%m.%Y %H:%M UTC')}).",
+            reply_markup=main_keyboard(update),
+        )
+      else:
+        await update.message.reply_text(
+            "⚠️ Формат: USER_ID ДНИ", reply_markup=main_keyboard(update)
+        )
+      return
+
+  client = get_http_client(context)
+  model_label, model_id = MODELS[user["model"]]
+  user["history"].append({"role": "user", "content": user_text})
+  user["history"] = user["history"][-MAX_HISTORY:]
+  user["requests_count"] = int(user.get("requests_count", 0)) + 1
+  save_state(DB)
+
+  action = "upload_photo" if "nano" in model_id else "typing"
+  try:
+    await context.bot.send_chat_action(
+        chat_id=update.effective_chat.id, action=action
+    )
+  except Exception:
+    pass
+
+  try:
+    answer_text, images, used_fallback = await ask_gemini(
+        client, model_id, user["history"]
+    )
+    if used_fallback:
+      answer_text = (
+          f"ℹ️ {model_label} перегружена, ответ через {used_fallback}:\n\n"
+          f"{answer_text}"
+      )
+    history_entry = answer_text or (
+        "[сгенерировано изображение]" if images else "Пустой ответ от модели."
+    )
+    user["history"].append({"role": "model", "content": history_entry})
+    user["history"] = user["history"][-MAX_HISTORY:]
+    save_state(DB)
+    for img_bytes in images:
+      bio = io.BytesIO(img_bytes)
+      bio.name = "nano_banana.png"
+      await update.message.reply_photo(photo=bio)
+    if answer_text or not images:
+      final_text = answer_text or "Модель не вернула текст или изображение."
+      for i in range(0, len(final_text), 4000):
+        await update.message.reply_text(final_text[i : i + 4000])
+  except httpx.ConnectError:
+    print("Ошибка сети: ConnectError")
+    await update.message.reply_text(
+        "🌐 Нет соединения с API (проверь интернет/VPN)."
+    )
+  except Exception as e:
+    print("Ошибка API:", type(e).__name__, e)
+    await update.message.reply_text(
+        f"⚠️ Ошибка при запросе к {model_label} ({type(e).__name__})."
+    )
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+  err = context.error
+  if isinstance(err, (NetworkError, TimedOut)):
+    print(f"Сетевой сбой Telegram: {type(err).__name__}: {err}")
+    return
+  print(f"Необработанная ошибка: {type(err).__name__}: {err}")
+
+
+async def post_init(application: Application):
+  application.bot_data["http_client"] = httpx.AsyncClient(
+      timeout=REQUEST_TIMEOUT
+  )
+  try:
+    me = await application.bot.get_me()
+    print(f"Подключено к Telegram как @{me.username}")
+  except Exception as e:
+    print(f"Предупреждение при get_me: {type(e).__name__}: {e}")
+
+
+async def post_shutdown(application: Application):
+  client: httpx.AsyncClient | None = application.bot_data.get("http_client")
+  if client is not None and not client.is_closed:
+    await client.aclose()
+
+
+def main():
+  tg_request = HTTPXRequest(
+      connection_pool_size=20,
+      connect_timeout=15.0,
+      read_timeout=20.0,
+      write_timeout=15.0,
+      pool_timeout=10.0,
+  )
+  app = (
+      ApplicationBuilder()
+      .token(BOT_TOKEN)
+      .request(tg_request)
+      .get_updates_request(tg_request)
+      .post_init(post_init)
+      .post_shutdown(post_shutdown)
+      .build()
+  )
+  app.add_error_handler(error_handler)
+  app.add_handler(CommandHandler("start", start))
+  app.add_handler(CommandHandler("model", choose_model))
+  app.add_handler(CommandHandler("clear", clear_history))
+  app.add_handler(CommandHandler("admin", show_admin_panel))
+  app.add_handler(PreCheckoutQueryHandler(precheckout_handler))
+  app.add_handler(
+      MessageHandler(filters.SUCCESSFUL_PAYMENT, successful_payment_handler)
+  )
+  app.add_handler(CallbackQueryHandler(callback_router))
+  app.add_handler(
+      MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message)
+  )
+  print("Бот запущен...")
+  app.run_polling(drop_pending_updates=True, bootstrap_retries=5)
+
+
+if __name__ == "__main__":
+  main()
