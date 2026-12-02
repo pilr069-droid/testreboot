@@ -493,7 +493,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       await query.edit_message_text(
           "📢 Отправь текст рассылки одним сообщением.\n"
           "Ничего не отправится пользователям, пока ты не нажмёшь «Подтвердить».\n"
-          "Для отмены отправь /cancel."
+          "Для отмены отправь слово «отмена»."
       )
     elif action == "broadcast_cancel":
       user.pop("broadcast_draft", None)
