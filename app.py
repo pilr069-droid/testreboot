@@ -457,7 +457,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           rows.append(
               f"• {name} | ID: {uid} | запросов: {info.get('requests_count', 0)}"
           )
-        text = "\\n".join(rows)
+        text = "\n".join(rows)
       await query.edit_message_text(text, reply_markup=admin_inline_keyboard())
     elif action == "promos":
       promos = DB.get("promos", {})
@@ -471,7 +471,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           rows.append(
               f"• {code}: {info.get('days', 0)} дн. | использован {used}/{limit}"
           )
-        text = "\\n".join(rows)
+        text = "\n".join(rows)
       await query.edit_message_text(text, reply_markup=admin_inline_keyboard())
     elif action == "stats":
       users = DB.get("users", {})
