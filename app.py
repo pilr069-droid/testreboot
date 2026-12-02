@@ -106,6 +106,8 @@ def load_state() -> dict:
     data.setdefault("users", {})
     data.setdefault("promos", {})
     data.setdefault("total_stars", 0)
+    data.setdefault("tickets", {})
+    data.setdefault("next_ticket_id", 1)
     if not isinstance(data["users"], dict):
       raise ValueError("Поле users в файле состояния должно быть объектом")
     if not isinstance(data["promos"], dict):
@@ -222,6 +224,7 @@ def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
       [KeyboardButton("🤖 Модель"), KeyboardButton("🧹 Очистить память")],
       [KeyboardButton("⭐ Тарифы"), KeyboardButton("🎟 Промокод")],
       [KeyboardButton("👤 Профиль"), KeyboardButton("📋 Модели API")],
+      [KeyboardButton("🆘 Поддержка")],
   ]
   if is_admin(update):
     rows.append([KeyboardButton("🛠 Админ-панель")])
@@ -247,7 +250,9 @@ def plans_inline_keyboard() -> InlineKeyboardMarkup:
 
 
 def admin_inline_keyboard() -> InlineKeyboardMarkup:
+  open_tickets = sum(1 for t in DB.get("tickets", {}).values() if t.get("status") == "open")
   return InlineKeyboardMarkup([
+      [InlineKeyboardButton(f"🎫 Поддержка ({open_tickets})", callback_data="adm:tickets")],
       [InlineKeyboardButton("📊 Статистика", callback_data="adm:stats")],
       [
           InlineKeyboardButton("👥 Пользователи", callback_data="adm:users"),
@@ -287,6 +292,23 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
   )
   await update.message.reply_text(text, reply_markup=main_keyboard(update))
 
+
+async def show_support(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  if is_blocked_user(update):
+    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
+  uid = str(update.effective_user.id)
+  active = next(((tid, t) for tid, t in sorted(DB.get("tickets", {}).items(), key=lambda x: int(x[0]), reverse=True)
+                 if str(t.get("user_id")) == uid and t.get("status") == "open"), None)
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  if active:
+    tid, ticket = active
+    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("✍️ Ответить в тикет", callback_data=f"support:reply:{tid}")]])
+    await update.message.reply_text(f"🎫 Тикет #{tid} открыт. Нажми кнопку ниже, чтобы написать поддержке.", reply_markup=keyboard)
+  else:
+    user["awaiting"] = "support_new"
+    save_state(DB)
+    await update.message.reply_text("🆘 Поддержка Нейрохрама\nОпиши проблему одним сообщением — администратор ответит здесь. Для отмены напиши «отмена».")
 
 async def show_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
   if is_blocked_user(update):
@@ -490,6 +512,18 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.edit_message_text("⛔ Доступ к Нейрохраму ограничен.")
     return
 
+  if data.startswith("support:reply:"):
+    tid = data.rsplit(":", 1)[1]
+    ticket = DB.get("tickets", {}).get(tid)
+    if not ticket or str(ticket.get("user_id")) != str(query.from_user.id) or ticket.get("status") != "open":
+      await query.edit_message_text("Тикет закрыт или не найден.")
+      return
+    user["awaiting"] = "support_reply"
+    user["active_ticket_id"] = tid
+    save_state(DB)
+    await query.edit_message_text(f"✍️ Напиши сообщение для тикета #{tid}. Для отмены — «отмена».")
+    return
+
   if data.startswith("set_model:"):
     model_key = data.split(":", 1)[1]
     if model_key in MODELS:
@@ -511,7 +545,58 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       await query.edit_message_text("⛔ Нет доступа.")
       return
     action = data.split(":", 1)[1]
-    if action.startswith("delpromo:"):
+    if action == "tickets":
+      opened = [(tid,t) for tid,t in DB.get("tickets", {}).items() if t.get("status") == "open"]
+      opened.sort(key=lambda x:int(x[0]), reverse=True)
+      buttons = [[InlineKeyboardButton(f"🎫 #{tid} · {t.get('username') or t.get('user_id')}", callback_data=f"adm:ticket:{tid}")] for tid,t in opened[:20]]
+      buttons += [[InlineKeyboardButton("📁 Закрытые тикеты", callback_data="adm:closed_tickets")], [InlineKeyboardButton("⬅️ Админ-панель", callback_data="adm:home")]]
+      title = "🎫 ОТКРЫТЫЕ ТИКЕТЫ\n\n" + ("\n".join(f"#{tid} · {t.get('username') or t.get('user_id')}" for tid,t in opened[:20]) or "Открытых обращений нет.")
+      await query.edit_message_text(title, reply_markup=InlineKeyboardMarkup(buttons))
+    elif action == "closed_tickets":
+      closed = [(tid,t) for tid,t in DB.get("tickets", {}).items() if t.get("status") == "closed"]
+      closed.sort(key=lambda x:int(x[0]), reverse=True)
+      buttons = [[InlineKeyboardButton(f"📁 #{tid} · {t.get('username') or t.get('user_id')}", callback_data=f"adm:ticket:{tid}")] for tid,t in closed[:20]]
+      buttons.append([InlineKeyboardButton("⬅️ К открытым", callback_data="adm:tickets")])
+      await query.edit_message_text("📁 ЗАКРЫТЫЕ ТИКЕТЫ\n\n" + ("\n".join(f"#{tid}" for tid,t in closed[:20]) or "Пока нет закрытых тикетов."), reply_markup=InlineKeyboardMarkup(buttons))
+    elif action.startswith("ticket:"):
+      tid = action.split(":",1)[1]
+      ticket = DB.get("tickets",{}).get(tid)
+      if not ticket:
+        await query.edit_message_text("Тикет не найден.", reply_markup=admin_inline_keyboard())
+        return
+      lines = [f"🎫 ТИКЕТ #{tid}", f"Пользователь: @{ticket.get('username') or 'не указан'}", f"ID: {ticket.get('user_id')}", f"Статус: {'🟢 открыт' if ticket.get('status') == 'open' else '⚫ закрыт'}", ""]
+      for m in ticket.get("messages",[])[-10:]:
+        lines.append(("👤 Пользователь" if m.get("from")=="user" else "🛠 Поддержка") + ":\n" + m.get("text",""))
+      buttons = []
+      if ticket.get("status") == "open":
+        buttons += [[InlineKeyboardButton("✍️ Ответить", callback_data=f"adm:ticket_reply:{tid}")], [InlineKeyboardButton("🔒 Закрыть тикет", callback_data=f"adm:ticket_close:{tid}")]]
+      buttons.append([InlineKeyboardButton("⬅️ К тикетам", callback_data="adm:tickets")])
+      await query.edit_message_text("\n".join(lines)[-3800:], reply_markup=InlineKeyboardMarkup(buttons))
+    elif action.startswith("ticket_reply:"):
+      tid = action.split(":",1)[1]
+      ticket = DB.get("tickets",{}).get(tid)
+      if not ticket or ticket.get("status") != "open":
+        await query.edit_message_text("Тикет закрыт или не найден.", reply_markup=admin_inline_keyboard())
+        return
+      user["awaiting"] = "admin_ticket_reply"
+      user["active_ticket_id"] = tid
+      save_state(DB)
+      await query.edit_message_text(f"✍️ Напиши ответ для тикета #{tid}. Для отмены — «отмена».")
+    elif action.startswith("ticket_close:"):
+      tid = action.split(":",1)[1]
+      ticket = DB.get("tickets",{}).get(tid)
+      if not ticket or ticket.get("status") != "open":
+        await query.edit_message_text("Тикет уже закрыт.", reply_markup=admin_inline_keyboard())
+        return
+      ticket["status"] = "closed"
+      ticket["closed_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+      save_state(DB)
+      try:
+        await context.bot.send_message(chat_id=int(ticket["user_id"]), text=f"🔒 Тикет #{tid} закрыт поддержкой. Если понадобится помощь — нажми «🆘 Поддержка».")
+      except Exception as e:
+        print("Не удалось уведомить о закрытии:", type(e).__name__)
+      await query.edit_message_text(f"✅ Тикет #{tid} закрыт.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ К тикетам", callback_data="adm:tickets")]]))
+    elif action.startswith("delpromo:"):
       code = action.split(":", 1)[1]
       if code not in DB.get("promos", {}):
         await query.edit_message_text("Промокод не найден.", reply_markup=admin_inline_keyboard())
@@ -833,6 +918,7 @@ MENU_BUTTONS = {
     "⭐ Тарифы": show_plans,
     "🎟 Промокод": prompt_promo,
     "👤 Профиль": show_profile,
+    "🆘 Поддержка": show_support,
     "📋 Модели API": list_available_models,
     "🛠 Админ-панель": show_admin_panel,
 }
@@ -859,9 +945,65 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user["awaiting"] = None
     save_state(DB)
     if user_text.lower() in ("отмена", "/cancel", "cancel"):
+      user.pop("active_ticket_id", None)
       await update.message.reply_text(
           "Отменено.", reply_markup=main_keyboard(update)
       )
+      return
+    if awaiting == "support_new" and not is_admin(update):
+      tid = str(DB.get("next_ticket_id", 1))
+      DB["next_ticket_id"] = int(tid) + 1
+      ticket = {"user_id": str(user_id), "username": update.effective_user.username or "", "status": "open", "created_at": dt.datetime.now(dt.timezone.utc).isoformat(), "messages": [{"from": "user", "text": user_text, "at": dt.datetime.now(dt.timezone.utc).isoformat()}]}
+      DB.setdefault("tickets", {})[tid] = ticket
+      save_state(DB)
+      admin_ids = set([ADMIN_ID] if ADMIN_ID is not None else [])
+      for aid, info in DB.get("users", {}).items():
+        if str(info.get("username", "")).lower() == ADMIN_USERNAME and str(aid).isdigit():
+          admin_ids.add(int(aid))
+      for aid in admin_ids:
+        try:
+          await context.bot.send_message(chat_id=aid, text=f"🎫 Новое обращение #{tid}\nОт: @{ticket['username'] or 'без username'} · ID {user_id}\n\n{user_text}", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Открыть тикет", callback_data=f"adm:ticket:{tid}")]]))
+        except Exception as e:
+          print("Ошибка уведомления о тикете:", type(e).__name__)
+      await update.message.reply_text(f"✅ Тикет #{tid} создан. Администратор ответит здесь.", reply_markup=main_keyboard(update))
+      return
+    if awaiting == "support_reply" and not is_admin(update):
+      tid = str(user.get("active_ticket_id", ""))
+      ticket = DB.get("tickets", {}).get(tid)
+      if not ticket or ticket.get("status") != "open" or str(ticket.get("user_id")) != str(user_id):
+        user.pop("active_ticket_id", None)
+        await update.message.reply_text("Тикет закрыт или не найден.")
+        return
+      ticket.setdefault("messages", []).append({"from": "user", "text": user_text, "at": dt.datetime.now(dt.timezone.utc).isoformat()})
+      save_state(DB)
+      admin_ids = set([ADMIN_ID] if ADMIN_ID is not None else [])
+      for aid, info in DB.get("users", {}).items():
+        if str(info.get("username", "")).lower() == ADMIN_USERNAME and str(aid).isdigit():
+          admin_ids.add(int(aid))
+      for aid in admin_ids:
+        try:
+          await context.bot.send_message(chat_id=aid, text=f"💬 Новое сообщение в тикете #{tid} от пользователя {user_id}:\n\n{user_text}", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Открыть тикет", callback_data=f"adm:ticket:{tid}")]]))
+        except Exception as e:
+          print("Ошибка доставки сообщения тикета:", type(e).__name__)
+      user.pop("active_ticket_id", None)
+      await update.message.reply_text(f"📨 Сообщение добавлено в тикет #{tid}.", reply_markup=main_keyboard(update))
+      return
+    if awaiting == "admin_ticket_reply" and is_admin(update):
+      tid = str(user.get("active_ticket_id", ""))
+      user.pop("active_ticket_id", None)
+      ticket = DB.get("tickets", {}).get(tid)
+      if not ticket or ticket.get("status") != "open":
+        await update.message.reply_text("Тикет закрыт или не найден.", reply_markup=admin_inline_keyboard())
+        return
+      ticket.setdefault("messages", []).append({"from": "admin", "text": user_text, "at": dt.datetime.now(dt.timezone.utc).isoformat()})
+      save_state(DB)
+      try:
+        await context.bot.send_message(chat_id=int(ticket["user_id"]), text=f"💬 Ответ поддержки по тикету #{tid}:\n\n{user_text}", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✍️ Ответить", callback_data=f"support:reply:{tid}")]]))
+        result = "Ответ доставлен."
+      except Exception as e:
+        print("Ошибка отправки ответа тикета:", type(e).__name__)
+        result = "Не удалось доставить ответ пользователю."
+      await update.message.reply_text(f"✅ Ответ в тикет #{tid} сохранён. {result}", reply_markup=admin_inline_keyboard())
       return
     if awaiting == "admin_find_user" and is_admin(update):
       needle = user_text.strip().lstrip("@").lower()
