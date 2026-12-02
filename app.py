@@ -480,8 +480,8 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           [InlineKeyboardButton("⬅️ В админ-панель", callback_data="adm:home")],
       ])
       await query.edit_message_text(
-          f"👤 Пользователь {target_id}\\n{username}\\n{status}\\n"
-          f"⚡ Запросов: {info.get('requests_count', 0)}\\n💎 Подписка до: {sub}\\n"
+          f"👤 Пользователь {target_id}\n{username}\n{status}\n"
+          f"⚡ Запросов: {info.get('requests_count', 0)}\n💎 Подписка до: {sub}\n"
           f"🤖 Модель: {MODELS.get(info.get('model', DEFAULT_MODEL), (info.get('model'),))[0]}",
           reply_markup=keyboard,
       )
@@ -765,8 +765,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [InlineKeyboardButton("⬅️ В админ-панель", callback_data="adm:home")],
         ])
         await update.message.reply_text(
-            f"👤 {target} | {username}\\n{status}\\n"
-            f"⚡ Запросов: {info.get('requests_count', 0)}\\n"
+            f"👤 {target} | {username}\n{status}\n"
+            f"⚡ Запросов: {info.get('requests_count', 0)}\n"
             f"💎 Подписка до: {info.get('sub_until') or 'нет подписки'}",
             reply_markup=keyboard,
         )
