@@ -32,6 +32,7 @@ from telegram.request import HTTPXRequest
 
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
+load_dotenv(dotenv_path=ENV_PATH, override=True)
 
 _state_override = os.getenv("BOT_STATE_PATH", "").strip()
 _volume_path = (
@@ -45,8 +46,6 @@ elif _volume_path:
 else:
   # Local fallback; configure a persistent volume on the hosting platform.
   STATE_PATH = BASE_DIR / "bot_state.json"
-
-load_dotenv(dotenv_path=ENV_PATH, override=True)
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
@@ -107,11 +106,16 @@ def load_state() -> dict:
     data.setdefault("users", {})
     data.setdefault("promos", {})
     data.setdefault("total_stars", 0)
-    for k, v in DEFAULT_PROMOS.items():
-      data["promos"].setdefault(k, dict(v, used_by=[]))
+    if not isinstance(data["users"], dict):
+      raise ValueError("Поле users в файле состояния должно быть объектом")
+    if not isinstance(data["promos"], dict):
+      raise ValueError("Поле promos в файле состояния должно быть объектом")
     return data
-  except Exception:
-    return default
+  except Exception as e:
+    raise RuntimeError(
+        f"Не удалось прочитать файл состояния {STATE_PATH}; "
+        "бот остановлен, чтобы не перезаписать пользовательские данные."
+    ) from e
 
 
 _STATE_LOCK = threading.Lock()
@@ -336,6 +340,14 @@ async def send_plan_invoice(
 
 async def precheckout_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
   query = update.pre_checkout_query
+  user_info = DB.get("users", {}).get(str(query.from_user.id), {})
+  if user_info.get("blocked") and not (
+      ADMIN_ID is not None and query.from_user.id == ADMIN_ID
+  ):
+    await query.answer(
+        ok=False, error_message="Доступ к Нейрохраму ограничен."
+    )
+    return
   if query.invoice_payload.startswith("sub:"):
     plan_key = query.invoice_payload.split(":", 1)[1]
     if plan_key in PLANS:
@@ -458,8 +470,11 @@ async def show_admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
   if not is_admin(update):
     await update.message.reply_text("⛔ Доступ только для администратора.")
     return
+  if is_blocked_user(update):
+    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
   await update.message.reply_text(
-      "🛠 Панель администратора @kmmbog", reply_markup=admin_inline_keyboard()
+      "🛠 Панель администратора", reply_markup=admin_inline_keyboard()
   )
 
 
@@ -844,12 +859,21 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       return
     if awaiting == "admin_new_promo" and is_admin(update):
       parts = user_text.split()
-      if len(parts) >= 2 and parts[1].lstrip("-").isdigit():
+      if (
+          len(parts) >= 2
+          and parts[1].isdigit()
+          and int(parts[1]) > 0
+          and (len(parts) < 3 or (parts[2].isdigit() and int(parts[2]) > 0))
+      ):
         code = parts[0].upper()
         days = int(parts[1])
-        max_uses = (
-            int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 100
-        )
+        max_uses = int(parts[2]) if len(parts) >= 3 else 100
+        if not code.isalnum() or len(code) > 32:
+          await update.message.reply_text(
+              "⚠️ Код должен содержать только буквы и цифры (до 32 символов).",
+              reply_markup=main_keyboard(update),
+          )
+          return
         DB.setdefault("promos", {})[code] = {
             "days": days,
             "max_uses": max_uses,
