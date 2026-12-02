@@ -229,6 +229,7 @@ def admin_inline_keyboard() -> InlineKeyboardMarkup:
       ],
       [InlineKeyboardButton("➕ Создать промокод", callback_data="adm:new_promo")],
       [InlineKeyboardButton("🎁 Выдать дни юзеру", callback_data="adm:grant_days")],
+      [InlineKeyboardButton("📢 Рассылка", callback_data="adm:broadcast")],
   ])
 
 
@@ -485,6 +486,46 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           f"⚡ Запросов к AI: {total_reqs}"
       )
       await query.edit_message_text(text, reply_markup=admin_inline_keyboard())
+    elif action == "broadcast":
+      user["awaiting"] = "admin_broadcast_draft"
+      user.pop("broadcast_draft", None)
+      save_state(DB)
+      await query.edit_message_text(
+          "📢 Отправь текст рассылки одним сообщением.\\n"
+          "Ничего не отправится пользователям, пока ты не нажмёшь «Подтвердить».\\n"
+          "Для отмены отправь /cancel."
+      )
+    elif action == "broadcast_cancel":
+      user.pop("broadcast_draft", None)
+      user["awaiting"] = None
+      save_state(DB)
+      await query.edit_message_text(
+          "Рассылка отменена.", reply_markup=admin_inline_keyboard()
+      )
+    elif action == "broadcast_confirm":
+      draft = user.get("broadcast_draft", "")
+      if not draft:
+        await query.edit_message_text(
+            "Черновик рассылки не найден.", reply_markup=admin_inline_keyboard()
+        )
+        return
+      user.pop("broadcast_draft", None)
+      user["awaiting"] = None
+      save_state(DB)
+      sent = 0
+      failed = 0
+      for chat_id in list(DB.get("users", {}).keys()):
+        try:
+          await context.bot.send_message(chat_id=int(chat_id), text=draft)
+          sent += 1
+        except Exception as e:
+          failed += 1
+          print("Ошибка рассылки:", type(e).__name__)
+        await asyncio.sleep(0.05)
+      await query.edit_message_text(
+          f"📢 Рассылка завершена.\\n\\n✅ Доставлено: {sent}\\n⚠️ Не доставлено: {failed}",
+          reply_markup=admin_inline_keyboard(),
+      )
     elif action == "new_promo":
       user["awaiting"] = "admin_new_promo"
       save_state(DB)
@@ -620,6 +661,25 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user_text.lower() in ("отмена", "/cancel", "cancel"):
       await update.message.reply_text(
           "Отменено.", reply_markup=main_keyboard(update)
+      )
+      return
+    if awaiting == "admin_broadcast_draft" and is_admin(update):
+      if len(user_text) > 4000:
+        await update.message.reply_text(
+            "⚠️ Слишком длинное сообщение. Максимум 4000 символов. Отправь короче."
+        )
+        user["awaiting"] = "admin_broadcast_draft"
+        save_state(DB)
+        return
+      user["broadcast_draft"] = user_text
+      save_state(DB)
+      keyboard = InlineKeyboardMarkup([
+          [InlineKeyboardButton("✅ Подтвердить рассылку", callback_data="adm:broadcast_confirm")],
+          [InlineKeyboardButton("❌ Отменить", callback_data="adm:broadcast_cancel")],
+      ])
+      await update.message.reply_text(
+          f"👁 Предпросмотр рассылки ({len(DB.get('users', {}))} получателей):\\n\\n{user_text}",
+          reply_markup=keyboard,
       )
       return
     if awaiting == "promo":
