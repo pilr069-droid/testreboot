@@ -493,7 +493,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           rows.append(f"• {code}: {info.get('days', 0)} дн. | использован {used}/{limit}")
           buttons.append([InlineKeyboardButton(f"🗑 Удалить {code}", callback_data=f"adm:delpromo:{code}")])
         buttons.append([InlineKeyboardButton("⬅️ В админ-панель", callback_data="adm:home")])
-        await query.edit_message_text("\\n".join(rows), reply_markup=InlineKeyboardMarkup(buttons))
+        await query.edit_message_text("\n".join(rows), reply_markup=InlineKeyboardMarkup(buttons))
     elif action == "stats":
       users = DB.get("users", {})
       active_cnt = sum(1 for u in users.values() if has_active_sub(u))
@@ -506,20 +506,20 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         model_name = info.get("model", DEFAULT_MODEL)
         model_counts[model_name] = model_counts.get(model_name, 0) + 1
       top_models = sorted(model_counts.items(), key=lambda item: item[1], reverse=True)[:5]
-      model_text = "\\n".join(
+      model_text = "\n".join(
           f"  • {MODELS.get(key, (key, key))[0]}: {count}" for key, count in top_models
       ) or "  • Пока нет данных"
       text = (
-          "📊 РАСШИРЕННАЯ СТАТИСТИКА НЕЙРОХРАМА\\n\\n"
-          f"👥 Всего пользователей: {len(users)}\\n"
-          f"💎 Активные подписки: {active_cnt}\\n"
-          f"⌛ Истекшие подписки: {expired_cnt}\\n"
-          f"🆓 Без подписки: {no_sub_cnt}\\n\\n"
-          f"⚡ Всего AI-запросов: {total_reqs}\\n"
-          f"📈 В среднем на пользователя: {avg_reqs}\\n"
-          f"⭐ Получено звёзд: {DB.get('total_stars', 0)}\\n"
-          f"🎟 Промокодов: {len(DB.get('promos', {}))}\\n\\n"
-          f"🤖 Популярные модели:\\n{model_text}"
+          "📊 РАСШИРЕННАЯ СТАТИСТИКА НЕЙРОХРАМА\n\n"
+          f"👥 Всего пользователей: {len(users)}\n"
+          f"💎 Активные подписки: {active_cnt}\n"
+          f"⌛ Истекшие подписки: {expired_cnt}\n"
+          f"🆓 Без подписки: {no_sub_cnt}\n\n"
+          f"⚡ Всего AI-запросов: {total_reqs}\n"
+          f"📈 В среднем на пользователя: {avg_reqs}\n"
+          f"⭐ Получено звёзд: {DB.get('total_stars', 0)}\n"
+          f"🎟 Промокодов: {len(DB.get('promos', {}))}\n\n"
+          f"🤖 Популярные модели:\n{model_text}"
       )
       await query.edit_message_text(text, reply_markup=admin_inline_keyboard())
     elif action == "broadcast":
