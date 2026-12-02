@@ -253,6 +253,7 @@ def admin_inline_keyboard() -> InlineKeyboardMarkup:
   open_tickets = sum(1 for t in DB.get("tickets", {}).values() if t.get("status") == "open")
   return InlineKeyboardMarkup([
       [InlineKeyboardButton(f"🎫 Поддержка ({open_tickets})", callback_data="adm:tickets")],
+      [InlineKeyboardButton("🧾 Журнал запросов", callback_data="adm:logs")],
       [InlineKeyboardButton("📊 Статистика", callback_data="adm:stats")],
       [
           InlineKeyboardButton("👥 Пользователи", callback_data="adm:users"),
@@ -288,7 +289,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
       "✨ AI Studio Bot\n\n"
       f"🤖 Модель: {model_label}\n"
       f"💎 Подписка: {format_sub_status(user)}\n\n"
-      "Используй кнопки внизу или напиши запрос."
+      "Используй кнопки внизу или напиши запрос.\n\n"
+      "🔒 Для контроля качества и безопасности запросы и ответы сохраняются в журнале. "
+      "Доступ к журналу есть только у администрации."
   )
   await update.message.reply_text(text, reply_markup=main_keyboard(update))
 
@@ -596,6 +599,31 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       except Exception as e:
         print("Не удалось уведомить о закрытии:", type(e).__name__)
       await query.edit_message_text(f"✅ Тикет #{tid} закрыт.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ К тикетам", callback_data="adm:tickets")]]))
+    elif action == "logs":
+      logs = DB.get("request_logs", [])
+      buttons = [[InlineKeyboardButton("🔎 Найти по ID", callback_data="adm:logs_search")]]
+      buttons += [[InlineKeyboardButton(f"🧾 #{item.get('id')} · {item.get('username') or item.get('user_id')} · {item.get('at','')[:16].replace('T',' ')}", callback_data=f"adm:log:{item.get('id')}")] for item in reversed(logs[-15:])]
+      buttons.append([InlineKeyboardButton("⬅️ Админ-панель", callback_data="adm:home")])
+      await query.edit_message_text("🧾 ПОСЛЕДНИЕ ЗАПРОСЫ\n\n" + (f"Всего записей: {len(logs)}" if logs else "Журнал пока пуст."), reply_markup=InlineKeyboardMarkup(buttons))
+    elif action == "logs_search":
+      user["awaiting"] = "admin_log_search"
+      save_state(DB)
+      await query.edit_message_text("🔎 Отправь Telegram ID пользователя. Для отмены — «отмена».")
+    elif action.startswith("log:"):
+      log_id = action.split(":", 1)[1]
+      entry = next((item for item in DB.get("request_logs", []) if str(item.get("id")) == log_id), None)
+      if not entry:
+        await query.edit_message_text("Запись не найдена или уже удалена.", reply_markup=admin_inline_keyboard())
+        return
+      details = (
+          f"🧾 ЗАПРОС #{entry.get('id')}\n"
+          f"👤 Пользователь: @{entry.get('username') or 'не указан'} · ID {entry.get('user_id')}\n"
+          f"🤖 Модель: {entry.get('model', '—')}\n"
+          f"🕒 Время: {entry.get('at', '—')}\n\n"
+          f"💬 ЗАПРОС:\n{entry.get('prompt', '')}\n\n"
+          f"🤖 ОТВЕТ:\n{entry.get('answer', '')}"
+      )
+      await query.edit_message_text(details[:4000], reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ К журналу", callback_data="adm:logs")]]))
     elif action.startswith("delpromo:"):
       code = action.split(":", 1)[1]
       if code not in DB.get("promos", {}):
@@ -1005,6 +1033,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         result = "Не удалось доставить ответ пользователю."
       await update.message.reply_text(f"✅ Ответ в тикет #{tid} сохранён. {result}", reply_markup=admin_inline_keyboard())
       return
+    if awaiting == "admin_log_search" and is_admin(update):
+      if not user_text.isdigit():
+        user["awaiting"] = "admin_log_search"
+        save_state(DB)
+        await update.message.reply_text("⚠️ Нужен числовой Telegram ID. Попробуй ещё раз или напиши «отмена».")
+        return
+      matches = [item for item in DB.get("request_logs", []) if str(item.get("user_id")) == user_text]
+      buttons = [[InlineKeyboardButton(f"🧾 #{item.get('id')} · {item.get('at','')[:16].replace('T',' ')}", callback_data=f"adm:log:{item.get('id')}")] for item in reversed(matches[-20:])]
+      buttons.append([InlineKeyboardButton("⬅️ К журналу", callback_data="adm:logs")])
+      await update.message.reply_text(f"🔎 История ID {user_text}\nНайдено записей: {len(matches)}" + ("\nПоказаны последние 20." if len(matches) > 20 else ""), reply_markup=InlineKeyboardMarkup(buttons))
+      return
     if awaiting == "admin_find_user" and is_admin(update):
       needle = user_text.strip().lstrip("@").lower()
       target = None
@@ -1143,6 +1182,22 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     history_entry = answer_text or (
         "[сгенерировано изображение]" if images else "Пустой ответ от модели."
     )
+    logs = DB.setdefault("request_logs", [])
+    now = dt.datetime.now(dt.timezone.utc)
+    cutoff = now - dt.timedelta(days=30)
+    logs[:] = [item for item in logs if (parse_dt(item.get("at")) or now) >= cutoff]
+    next_log_id = int(DB.get("next_request_log_id", 1))
+    logs.append({
+        "id": next_log_id,
+        "user_id": str(user_id),
+        "username": update.effective_user.username or "",
+        "model": model_label,
+        "at": now.isoformat(),
+        "prompt": user_text[:12000],
+        "answer": history_entry[:20000],
+    })
+    DB["next_request_log_id"] = next_log_id + 1
+    del logs[:-2000]
     user["history"].append({"role": "model", "content": history_entry})
     user["history"] = user["history"][-MAX_HISTORY:]
     save_state(DB)
