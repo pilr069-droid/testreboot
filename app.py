@@ -491,8 +491,8 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       user.pop("broadcast_draft", None)
       save_state(DB)
       await query.edit_message_text(
-          "📢 Отправь текст рассылки одним сообщением.\\n"
-          "Ничего не отправится пользователям, пока ты не нажмёшь «Подтвердить».\\n"
+          "📢 Отправь текст рассылки одним сообщением.\n"
+          "Ничего не отправится пользователям, пока ты не нажмёшь «Подтвердить».\n"
           "Для отмены отправь /cancel."
       )
     elif action == "broadcast_cancel":
@@ -523,7 +523,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           print("Ошибка рассылки:", type(e).__name__)
         await asyncio.sleep(0.05)
       await query.edit_message_text(
-          f"📢 Рассылка завершена.\\n\\n✅ Доставлено: {sent}\\n⚠️ Не доставлено: {failed}",
+          f"📢 Рассылка завершена.\n\n✅ Доставлено: {sent}\n⚠️ Не доставлено: {failed}",
           reply_markup=admin_inline_keyboard(),
       )
     elif action == "new_promo":
@@ -664,9 +664,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       )
       return
     if awaiting == "admin_broadcast_draft" and is_admin(update):
-      if len(user_text) > 4000:
+      if len(user_text) > 3500:
         await update.message.reply_text(
-            "⚠️ Слишком длинное сообщение. Максимум 4000 символов. Отправь короче."
+            "⚠️ Слишком длинное сообщение. Максимум 3500 символов. Отправь короче."
         )
         user["awaiting"] = "admin_broadcast_draft"
         save_state(DB)
@@ -678,7 +678,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
           [InlineKeyboardButton("❌ Отменить", callback_data="adm:broadcast_cancel")],
       ])
       await update.message.reply_text(
-          f"👁 Предпросмотр рассылки ({len(DB.get('users', {}))} получателей):\\n\\n{user_text}",
+          f"👁 Предпросмотр рассылки ({len(DB.get('users', {}))} получателей):\n\n{user_text}",
           reply_markup=keyboard,
       )
       return
