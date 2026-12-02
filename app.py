@@ -230,6 +230,7 @@ def admin_inline_keyboard() -> InlineKeyboardMarkup:
       [InlineKeyboardButton("➕ Создать промокод", callback_data="adm:new_promo")],
       [InlineKeyboardButton("🎁 Выдать дни юзеру", callback_data="adm:grant_days")],
       [InlineKeyboardButton("📢 Рассылка", callback_data="adm:broadcast")],
+      [InlineKeyboardButton("🔎 Найти пользователя", callback_data="adm:find_user")],
   ])
 
 
@@ -464,6 +465,48 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           f"🗑 Промокод {code} удалён." if removed is not None else "Промокод не найден.",
           reply_markup=admin_inline_keyboard(),
       )
+    elif action.startswith("user:"):
+      target_id = action.split(":", 1)[1]
+      info = DB.get("users", {}).get(target_id)
+      if not info:
+        await query.edit_message_text("Пользователь не найден.", reply_markup=admin_inline_keyboard())
+        return
+      username = "@" + info.get("username", "") if info.get("username") else "не указан"
+      status = "🚫 Заблокирован" if info.get("blocked") else "✅ Активен"
+      sub = info.get("sub_until") or "нет подписки"
+      keyboard = InlineKeyboardMarkup([
+          [InlineKeyboardButton("🔓 Разблокировать" if info.get("blocked") else "🚫 Заблокировать",
+                                callback_data=f"adm:toggleblock:{target_id}")],
+          [InlineKeyboardButton("⬅️ В админ-панель", callback_data="adm:home")],
+      ])
+      await query.edit_message_text(
+          f"👤 Пользователь {target_id}\\n{username}\\n{status}\\n"
+          f"⚡ Запросов: {info.get('requests_count', 0)}\\n💎 Подписка до: {sub}\\n"
+          f"🤖 Модель: {MODELS.get(info.get('model', DEFAULT_MODEL), (info.get('model'),))[0]}",
+          reply_markup=keyboard,
+      )
+    elif action.startswith("toggleblock:"):
+      target_id = action.split(":", 1)[1]
+      if ADMIN_ID is not None and target_id == str(ADMIN_ID):
+        await query.edit_message_text("Нельзя заблокировать администратора.", reply_markup=admin_inline_keyboard())
+        return
+      info = DB.get("users", {}).get(target_id)
+      if not info:
+        await query.edit_message_text("Пользователь не найден.", reply_markup=admin_inline_keyboard())
+        return
+      info["blocked"] = not bool(info.get("blocked"))
+      save_state(DB)
+      status = "заблокирован" if info["blocked"] else "разблокирован"
+      keyboard = InlineKeyboardMarkup([
+          [InlineKeyboardButton("🔓 Разблокировать" if info["blocked"] else "🚫 Заблокировать",
+                                callback_data=f"adm:toggleblock:{target_id}")],
+          [InlineKeyboardButton("⬅️ В админ-панель", callback_data="adm:home")],
+      ])
+      await query.edit_message_text(f"Пользователь {target_id} {status}.", reply_markup=keyboard)
+    elif action == "find_user":
+      user["awaiting"] = "admin_find_user"
+      save_state(DB)
+      await query.edit_message_text("🔎 Отправь Telegram ID или @username пользователя. Для отмены напиши «отмена».")
     elif action == "home":
       await query.edit_message_text("🛠 Панель администратора", reply_markup=admin_inline_keyboard())
     elif action == "users":
@@ -683,6 +726,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
   user_id = update.effective_user.id
   user_text = update.message.text.strip()
   user = get_user(user_id, update.effective_user.username)
+  if user.get("blocked") and not is_admin(update):
+    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
 
   if user_text in MENU_BUTTONS:
     user["awaiting"] = None
@@ -698,6 +744,34 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       await update.message.reply_text(
           "Отменено.", reply_markup=main_keyboard(update)
       )
+      return
+    if awaiting == "admin_find_user" and is_admin(update):
+      needle = user_text.strip().lstrip("@").lower()
+      target = None
+      if needle.isdigit() and needle in DB.get("users", {}):
+        target = needle
+      else:
+        for uid, info in DB.get("users", {}).items():
+          if str(info.get("username", "")).lower() == needle:
+            target = uid
+            break
+      if target:
+        info = DB["users"][target]
+        username = "@" + info.get("username", "") if info.get("username") else "не указан"
+        status = "🚫 Заблокирован" if info.get("blocked") else "✅ Активен"
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔓 Разблокировать" if info.get("blocked") else "🚫 Заблокировать",
+                                  callback_data=f"adm:toggleblock:{target}")],
+            [InlineKeyboardButton("⬅️ В админ-панель", callback_data="adm:home")],
+        ])
+        await update.message.reply_text(
+            f"👤 {target} | {username}\\n{status}\\n"
+            f"⚡ Запросов: {info.get('requests_count', 0)}\\n"
+            f"💎 Подписка до: {info.get('sub_until') or 'нет подписки'}",
+            reply_markup=keyboard,
+        )
+      else:
+        await update.message.reply_text("Не нашёл пользователя. Проверь ID или username.")
       return
     if awaiting == "admin_broadcast_draft" and is_admin(update):
       if len(user_text) > 3500:
