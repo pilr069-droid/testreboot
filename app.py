@@ -81,9 +81,9 @@ MAX_HISTORY = 10
 REQUEST_TIMEOUT = 12.0
 
 PLANS = {
-    "plan_3d": {"title": "Подписка на 3 дня", "days": 3, "stars": 10},
-    "plan_7d": {"title": "Подписка на 7 дней", "days": 7, "stars": 15},
-    "plan_30d": {"title": "Подписка на 30 дней", "days": 30, "stars": 50},
+    "plan_3d": {"title": "Подписка на 3 дня", "days": 3, "stars": 11},
+    "plan_7d": {"title": "Подписка на 7 дней", "days": 7, "stars": 17},
+    "plan_30d": {"title": "Подписка на 30 дней", "days": 30, "stars": 55},
 }
 
 DEFAULT_PROMOS = {
@@ -240,9 +240,9 @@ def models_inline_keyboard(current_key: str) -> InlineKeyboardMarkup:
 
 def plans_inline_keyboard() -> InlineKeyboardMarkup:
   return InlineKeyboardMarkup([
-      [InlineKeyboardButton("⚡ 3 дня — 10 ⭐", callback_data="buy:plan_3d")],
-      [InlineKeyboardButton("🔥 7 дней — 15 ⭐", callback_data="buy:plan_7d")],
-      [InlineKeyboardButton("👑 30 дней — 50 ⭐", callback_data="buy:plan_30d")],
+      [InlineKeyboardButton("⚡ 3 дня — 11 ⭐", callback_data="buy:plan_3d")],
+      [InlineKeyboardButton("🔥 7 дней — 17 ⭐", callback_data="buy:plan_7d")],
+      [InlineKeyboardButton("👑 30 дней — 55 ⭐", callback_data="buy:plan_30d")],
   ])
 
 
@@ -255,6 +255,9 @@ def admin_inline_keyboard() -> InlineKeyboardMarkup:
       ],
       [InlineKeyboardButton("➕ Создать промокод", callback_data="adm:new_promo")],
       [InlineKeyboardButton("🎁 Выдать дни юзеру", callback_data="adm:grant_days")],
+      [InlineKeyboardButton("➖ Снять дни юзеру", callback_data="adm:remove_days")],
+      [InlineKeyboardButton("🏆 Топ пользователей", callback_data="adm:top_users")],
+      [InlineKeyboardButton("📡 Состояние системы", callback_data="adm:system")],
       [InlineKeyboardButton("📢 Рассылка", callback_data="adm:broadcast")],
       [InlineKeyboardButton("🔎 Найти пользователя", callback_data="adm:find_user")],
   ])
@@ -310,9 +313,9 @@ async def show_plans(update: Update, context: ContextTypes.DEFAULT_TYPE):
   text = (
       "⭐ Тарифы подписки (Telegram Stars)\n\n"
       f"Статус: {format_sub_status(user)}\n\n"
-      "• 3 дня — 10 ⭐\n"
-      "• 7 дней — 15 ⭐\n"
-      "• 30 дней — 50 ⭐\n\n"
+      "• 3 дня — 11 ⭐\n"
+      "• 7 дней — 17 ⭐\n"
+      "• 30 дней — 55 ⭐\n\n"
       "Выбери тариф кнопкой ниже:"
   )
   await update.message.reply_text(text, reply_markup=plans_inline_keyboard())
@@ -570,6 +573,49 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       await query.edit_message_text("🔎 Отправь Telegram ID или @username пользователя. Для отмены напиши «отмена».")
     elif action == "home":
       await query.edit_message_text("🛠 Панель администратора", reply_markup=admin_inline_keyboard())
+    elif action == "top_users":
+      ranked = sorted(
+          DB.get("users", {}).items(),
+          key=lambda item: int(item[1].get("requests_count", 0)),
+          reverse=True,
+      )[:10]
+      if ranked:
+        rows = ["🏆 ТОП-10 пользователей по запросам:"]
+        for index, (uid, info) in enumerate(ranked, 1):
+          name = "@" + info.get("username", "") if info.get("username") else "без username"
+          rows.append(f"{index}. {name} | {uid} | {info.get('requests_count', 0)} запросов")
+        result_text = "\n".join(rows)
+      else:
+        result_text = "Пользователей пока нет."
+      await query.edit_message_text(result_text, reply_markup=admin_inline_keyboard())
+    elif action == "system":
+      state_exists = STATE_PATH.exists()
+      state_size = STATE_PATH.stat().st_size if state_exists else 0
+      try:
+        me = await context.bot.get_me()
+        telegram_status = f"✅ Telegram: @{me.username}"
+      except Exception as e:
+        telegram_status = f"❌ Telegram: {type(e).__name__}"
+      try:
+        client = get_http_client(context)
+        response = await client.get(
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            params={"key": GEMINI_API_KEY}, timeout=10.0,
+        )
+        gemini_status = "✅ Gemini API доступен" if response.status_code == 200 else f"⚠️ Gemini API: HTTP {response.status_code}"
+      except Exception as e:
+        gemini_status = f"❌ Gemini API: {type(e).__name__}"
+      system_text = (
+          "📡 СОСТОЯНИЕ НЕЙРОХРАМА\n\n"
+          f"{telegram_status}\n{gemini_status}\n"
+          f"💾 Файл данных: {'есть' if state_exists else 'ещё не создан'} "
+          f"({state_size} байт)\n"
+          f"📁 Путь: {STATE_PATH}\n"
+          f"👥 Пользователей в базе: {len(DB.get('users', {}))}\n"
+          f"🎟 Промокодов: {len(DB.get('promos', {}))}\n"
+          f"🔑 Резервный API: {'настроен' if OPENROUTER_API_KEY else 'не настроен'}"
+      )
+      await query.edit_message_text(system_text, reply_markup=admin_inline_keyboard())
     elif action == "users":
       users = DB.get("users", {})
       recent = list(users.items())[-10:][::-1]
@@ -682,6 +728,12 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       save_state(DB)
       await query.edit_message_text(
           "🎁 Отправь: USER_ID ДНИ\nНапример: 123456789 30"
+      )
+    elif action == "remove_days":
+      user["awaiting"] = "admin_remove_days"
+      save_state(DB)
+      await query.edit_message_text(
+          "➖ Отправь: USER_ID ДНИ\nНапример: 123456789 7 (снимет 7 дней)"
       )
 
 
@@ -900,20 +952,25 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "⚠️ Формат: КОД ДНИ ЛИМИТ", reply_markup=main_keyboard(update)
         )
       return
-    if awaiting == "admin_grant_days" and is_admin(update):
+    if awaiting in ("admin_grant_days", "admin_remove_days") and is_admin(update):
       parts = user_text.split()
-      if len(parts) == 2 and parts[0].isdigit() and parts[1].lstrip("-").isdigit():
+      if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit() and int(parts[1]) > 0:
         target_uid = int(parts[0])
         days = int(parts[1])
-        until = grant_days(get_user(target_uid), days)
+        if awaiting == "admin_remove_days":
+          days = -days
+        target_user = get_user(target_uid)
+        until = grant_days(target_user, days)
+        action_label = "начислено" if days > 0 else "снято"
         await update.message.reply_text(
-            f"✅ Юзеру {target_uid}: +{days} дн. (до"
+            f"✅ Юзеру {target_uid}: {action_label} {abs(days)} дн. (до"
             f" {until.strftime('%d.%m.%Y %H:%M UTC')}).",
             reply_markup=main_keyboard(update),
         )
       else:
         await update.message.reply_text(
-            "⚠️ Формат: USER_ID ДНИ", reply_markup=main_keyboard(update)
+            "⚠️ Формат: USER_ID ДНИ (количество дней должно быть больше нуля)",
+            reply_markup=main_keyboard(update)
         )
       return
 
