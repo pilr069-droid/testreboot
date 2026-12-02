@@ -77,7 +77,7 @@ FALLBACK_MODELS = [
     "gemini-3.5-flash",
     "gemini-3.8-flash",
 ]
-MAX_HISTORY = 10
+MAX_HISTORY = 20
 REQUEST_TIMEOUT = 12.0
 
 PLANS = {
@@ -177,6 +177,7 @@ def get_user(user_id: int, username: str | None = None) -> dict:
   u.setdefault("sub_until", None)
   u.setdefault("awaiting", None)
   u.setdefault("requests_count", 0)
+  u.setdefault("trial_used", False)
   return u
 
 
@@ -241,12 +242,16 @@ def models_inline_keyboard(current_key: str) -> InlineKeyboardMarkup:
   return InlineKeyboardMarkup(buttons)
 
 
-def plans_inline_keyboard() -> InlineKeyboardMarkup:
-  return InlineKeyboardMarkup([
+def plans_inline_keyboard(user: dict | None = None) -> InlineKeyboardMarkup:
+  buttons = []
+  if user is not None and not user.get("trial_used", False):
+    buttons.append([InlineKeyboardButton("🎁 Пробная подписка — 1 день", callback_data="trial:claim")])
+  buttons.extend([
       [InlineKeyboardButton("⚡ 3 дня — 11 ⭐", callback_data="buy:plan_3d")],
       [InlineKeyboardButton("🔥 7 дней — 17 ⭐", callback_data="buy:plan_7d")],
       [InlineKeyboardButton("👑 30 дней — 55 ⭐", callback_data="buy:plan_30d")],
   ])
+  return InlineKeyboardMarkup(buttons)
 
 
 def admin_inline_keyboard() -> InlineKeyboardMarkup:
@@ -343,7 +348,7 @@ async def show_plans(update: Update, context: ContextTypes.DEFAULT_TYPE):
       "• 30 дней — 55 ⭐\n\n"
       "Выбери тариф кнопкой ниже:"
   )
-  await update.message.reply_text(text, reply_markup=plans_inline_keyboard())
+  await update.message.reply_text(text, reply_markup=plans_inline_keyboard(user))
 
 
 async def send_plan_invoice(
@@ -536,6 +541,21 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           f"🤖 Модель: {MODELS[model_key][0]}",
           reply_markup=models_inline_keyboard(model_key),
       )
+    return
+
+  if data == "trial:claim":
+    if user.get("trial_used", False):
+      await query.edit_message_reply_markup(reply_markup=plans_inline_keyboard(user))
+      await query.answer("Пробный период уже использован.", show_alert=True)
+      return
+    user["trial_used"] = True
+    new_until = grant_days(user, 1)
+    save_state(DB)
+    await query.edit_message_text(
+        "🎉 Пробная подписка активирована на 1 день!\n\n"
+        f"Подписка действует до: {new_until.strftime('%d.%m.%Y %H:%M UTC')}",
+        reply_markup=plans_inline_keyboard(user),
+    )
     return
 
   if data.startswith("buy:"):
