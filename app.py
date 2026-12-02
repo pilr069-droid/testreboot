@@ -469,7 +469,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
   data = query.data or ""
   user = get_user(query.from_user.id, query.from_user.username)
   if user.get("blocked") and not is_admin(update):
-    await query.answer("⛔ Доступ ограничен.", show_alert=True)
+    await query.edit_message_text("⛔ Доступ к Нейрохраму ограничен.")
     return
 
   if data.startswith("set_model:"):
@@ -987,6 +987,7 @@ def _start_background_web_server() -> None:
 
 
 def main():
+  print(f"Файл состояния бота: {STATE_PATH}")
   _start_background_web_server()
   tg_request = HTTPXRequest(
       connection_pool_size=20,
