@@ -654,7 +654,12 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       save_state(DB)
       sent = 0
       failed = 0
-      for chat_id in list(DB.get("users", {}).keys()):
+      recipients = [
+          chat_id
+          for chat_id, info in DB.get("users", {}).items()
+          if not info.get("blocked")
+      ]
+      for chat_id in recipients:
         try:
           await context.bot.send_message(chat_id=int(chat_id), text=draft)
           sent += 1
@@ -849,7 +854,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
           [InlineKeyboardButton("❌ Отменить", callback_data="adm:broadcast_cancel")],
       ])
       await update.message.reply_text(
-          f"👁 Предпросмотр рассылки ({len(DB.get('users', {}))} получателей):\n\n{user_text}",
+          f"👁 Предпросмотр рассылки ({sum(1 for info in DB.get('users', {}).values() if not info.get('blocked'))} получателей):\n\n{user_text}",
           reply_markup=keyboard,
       )
       return
@@ -874,7 +879,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
               reply_markup=main_keyboard(update),
           )
           return
-        DB.setdefault("promos", {})[code] = {
+        if code in DB.setdefault("promos", {}):
+          await update.message.reply_text(
+              "⚠️ Такой промокод уже существует. Выбери другое название.",
+              reply_markup=main_keyboard(update),
+          )
+          return
+        DB["promos"][code] = {
             "days": days,
             "max_uses": max_uses,
             "used_by": [],
