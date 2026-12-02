@@ -1166,8 +1166,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
   if not user.get("journal_notice_seen"):
     await update.message.reply_text(
         "🔒 Уведомление о конфиденциальности: запросы и ответы Нейрохрама "
-        "сохраняются до 30 дней для контроля качества и безопасности. "
-        "Администратор бота может просматривать эти записи."
+        "сохраняются до 30 дней для контроля качества и безопасности."
     )
     user["journal_notice_seen"] = True
     save_state(DB)
