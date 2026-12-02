@@ -623,7 +623,7 @@ async def ask_gemini(
   try:
     answer = await _call_openrouter_once(client, history)
     if answer:
-      return answer, [], "OpenRouter Free"
+      return answer, [], "другая модель"
   except Exception as e:
     print("Ошибка OpenRouter:", type(e).__name__)
 
@@ -747,7 +747,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     if used_fallback:
       answer_text = (
-          f"ℹ️ {model_label} перегружена, ответ через {used_fallback}:\n\n"
+          f"ℹ️ Сейчас отвечает другая модель:\n\n"
           f"{answer_text}"
       )
     history_entry = answer_text or (
