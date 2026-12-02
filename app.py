@@ -1155,6 +1155,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
       return
 
+  if not user.get("journal_notice_seen"):
+    await update.message.reply_text(
+        "🔒 Уведомление о конфиденциальности: запросы и ответы Нейрохрама "
+        "сохраняются до 30 дней для контроля качества и безопасности. "
+        "Администратор бота может просматривать эти записи."
+    )
+    user["journal_notice_seen"] = True
+    save_state(DB)
+
   client = get_http_client(context)
   model_label, model_id = MODELS[user["model"]]
   user["history"].append({"role": "user", "content": user_text})
