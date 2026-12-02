@@ -1,9 +1,12 @@
-﻿import base64
+import asyncio
+import base64
 import datetime as dt
 import io
 import json
 import os
 from pathlib import Path
+import threading
+from aiohttp import web
 from dotenv import load_dotenv
 import httpx
 from telegram import (
@@ -29,7 +32,12 @@ from telegram.request import HTTPXRequest
 
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
-STATE_PATH = BASE_DIR / "bot_state.json"
+
+if os.environ.get("RENDER") or os.environ.get("PORT"):
+  STATE_PATH = Path("/tmp/bot_state.json")
+else:
+  STATE_PATH = BASE_DIR / "bot_state.json"
+
 load_dotenv(dotenv_path=ENV_PATH, override=True)
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -42,7 +50,8 @@ ADMIN_ID = int(ADMIN_ID_RAW) if ADMIN_ID_RAW.isdigit() else None
 
 if not BOT_TOKEN or not GEMINI_API_KEY:
   raise RuntimeError(
-      f"Не заданы BOT_TOKEN или GEMINI_API_KEY в файле {ENV_PATH}"
+      "Не заданы BOT_TOKEN или GEMINI_API_KEY (проверь переменные окружения"
+      f" или {ENV_PATH})"
   )
 
 MODELS = {
@@ -97,6 +106,7 @@ def load_state() -> dict:
 
 
 def save_state(state: dict) -> None:
+  STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
   STATE_PATH.write_text(
       json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
   )
@@ -685,7 +695,37 @@ async def post_shutdown(application: Application):
     await client.aclose()
 
 
+async def _health_handler(request: web.Request) -> web.Response:
+  return web.Response(text="OK")
+
+
+def _start_background_web_server() -> None:
+  port = int(os.environ.get("PORT", "10000"))
+
+  def _runner() -> None:
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    async def _serve() -> None:
+      web_app = web.Application()
+      web_app.router.add_get("/", _health_handler)
+      web_app.router.add_get("/health", _health_handler)
+      runner = web.AppRunner(web_app)
+      await runner.setup()
+      site = web.TCPSite(runner, "0.0.0.0", port)
+      await site.start()
+      print(f"HTTP health-сервер запущен на порту {port}")
+      while True:
+        await asyncio.sleep(3600)
+
+    loop.run_until_complete(_serve())
+
+  thread = threading.Thread(target=_runner, daemon=True)
+  thread.start()
+
+
 def main():
+  _start_background_web_server()
   tg_request = HTTPXRequest(
       connection_pool_size=20,
       connect_timeout=15.0,
