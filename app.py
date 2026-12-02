@@ -1155,6 +1155,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
       return
 
+  if not is_admin(update) and not has_active_sub(user):
+    await update.message.reply_text(
+        "⛔ Подписка не активна. Чтобы продолжить пользоваться нейросетью, "
+        "выбери подходящий тариф ниже.",
+        reply_markup=plans_inline_keyboard(),
+    )
+    return
+
   if not user.get("journal_notice_seen"):
     await update.message.reply_text(
         "🔒 Уведомление о конфиденциальности: запросы и ответы Нейрохрама "
