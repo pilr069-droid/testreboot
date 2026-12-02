@@ -545,8 +545,10 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
   if data == "trial:claim":
     if user.get("trial_used", False):
-      await query.edit_message_reply_markup(reply_markup=plans_inline_keyboard(user))
-      await query.answer("Пробный период уже использован.", show_alert=True)
+      await query.edit_message_text(
+          "⚠️ Пробный период уже использован. Повторно активировать его нельзя.",
+          reply_markup=plans_inline_keyboard(user),
+      )
       return
     user["trial_used"] = True
     new_until = grant_days(user, 1)
@@ -1179,7 +1181,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "⛔ Подписка не активна. Чтобы продолжить пользоваться нейросетью, "
         "выбери подходящий тариф ниже.",
-        reply_markup=plans_inline_keyboard(),
+        reply_markup=plans_inline_keyboard(user),
     )
     return
 
