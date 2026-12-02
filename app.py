@@ -42,6 +42,7 @@ load_dotenv(dotenv_path=ENV_PATH, override=True)
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 ADMIN_USERNAME = (
     os.getenv("ADMIN_USERNAME", "kmmbog").lstrip("@").strip().lower()
 )
@@ -489,6 +490,38 @@ def _parse_gemini_response(data: dict) -> tuple[str, list[bytes]]:
   return "".join(texts).strip(), images
 
 
+async def _call_openrouter_once(
+    client: httpx.AsyncClient, history: list[dict]
+) -> str:
+  if not OPENROUTER_API_KEY:
+    return ""
+  messages = [
+      {
+          "role": "assistant" if item["role"] == "model" else item["role"],
+          "content": item["content"],
+      }
+      for item in history
+  ]
+  response = await client.post(
+      "https://openrouter.ai/api/v1/chat/completions",
+      headers={
+          "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+          "Content-Type": "application/json",
+      },
+      json={"model": "openrouter/free", "messages": messages},
+  )
+  response.raise_for_status()
+  data = response.json()
+  content = data["choices"][0]["message"]["content"]
+  if isinstance(content, list):
+    content = "".join(
+        item.get("text", "")
+        for item in content
+        if isinstance(item, dict)
+    )
+  return str(content).strip()
+
+
 async def ask_gemini(
     client: httpx.AsyncClient, model_id: str, history: list[dict]
 ) -> tuple[str, list[bytes], str | None]:
@@ -503,44 +536,25 @@ async def ask_gemini(
     return text, images, None
   except httpx.HTTPStatusError as e:
     status = e.response.status_code
-    if status == 429:
-      return (
-          "⏳ Лимит запросов (429). Подожди немного или смени модель.",
-          [],
-          None,
-      )
-    if status in (502, 503, 504):
-      for fb_model in FALLBACK_MODELS:
-        if fb_model == model_id:
-          continue
-        try:
-          data = await _call_gemini_once(client, fb_model, payload)
-          text, images = _parse_gemini_response(data)
-          return text, images, fb_model
-        except Exception:
-          continue
-      return (
-          f"🔴 Серверы Google сейчас перегружены ({status}) по основной и"
-          " запасным моделям.",
-          [],
-          None,
-      )
-    raise
-  except httpx.TimeoutException:
-    for fb_model in FALLBACK_MODELS:
-      if fb_model == model_id:
-        continue
-      try:
-        data = await _call_gemini_once(client, fb_model, payload)
-        text, images = _parse_gemini_response(data)
-        return text, images, fb_model
-      except Exception:
-        continue
-    return (
-        "⏱️ Превышено время ожидания ответа от API. Попробуй ещё раз.",
-        [],
-        None,
-      )
+    if status not in (429, 502, 503, 504):
+      raise
+    error_message = (
+        "⏳ Лимит Gemini исчерпан (429), а резервная модель недоступна. "
+        "Попробуй позже."
+        if status == 429
+        else f"🔴 Сервер Gemini перегружен ({status}), резервная модель недоступна."
+    )
+  except httpx.RequestError:
+    error_message = "⏱️ Gemini недоступен, а резервная модель не ответила."
+
+  try:
+    answer = await _call_openrouter_once(client, history)
+    if answer:
+      return answer, [], "OpenRouter Free"
+  except Exception as e:
+    print("Ошибка OpenRouter:", type(e).__name__)
+
+  return error_message, [], None
 
 
 MENU_BUTTONS = {
