@@ -223,6 +223,10 @@ def plans_inline_keyboard() -> InlineKeyboardMarkup:
 def admin_inline_keyboard() -> InlineKeyboardMarkup:
   return InlineKeyboardMarkup([
       [InlineKeyboardButton("📊 Статистика", callback_data="adm:stats")],
+      [
+          InlineKeyboardButton("👥 Пользователи", callback_data="adm:users"),
+          InlineKeyboardButton("🎟 Промокоды", callback_data="adm:promos"),
+      ],
       [InlineKeyboardButton("➕ Создать промокод", callback_data="adm:new_promo")],
       [InlineKeyboardButton("🎁 Выдать дни юзеру", callback_data="adm:grant_days")],
   ])
@@ -441,7 +445,35 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       await query.edit_message_text("⛔ Нет доступа.")
       return
     action = data.split(":", 1)[1]
-    if action == "stats":
+    if action == "users":
+      users = DB.get("users", {})
+      recent = list(users.items())[-10:][::-1]
+      if not recent:
+        text = "👥 Пользователей пока нет."
+      else:
+        rows = ["👥 Последние пользователи:"]
+        for uid, info in recent:
+          name = ("@" + info.get("username", "")) if info.get("username") else "без username"
+          rows.append(
+              f"• {name} | ID: {uid} | запросов: {info.get('requests_count', 0)}"
+          )
+        text = "\\n".join(rows)
+      await query.edit_message_text(text, reply_markup=admin_inline_keyboard())
+    elif action == "promos":
+      promos = DB.get("promos", {})
+      if not promos:
+        text = "🎟 Промокодов пока нет."
+      else:
+        rows = ["🎟 Промокоды:"]
+        for code, info in list(promos.items())[-20:]:
+          used = len(info.get("used_by", []))
+          limit = info.get("max_uses", "∞")
+          rows.append(
+              f"• {code}: {info.get('days', 0)} дн. | использован {used}/{limit}"
+          )
+        text = "\\n".join(rows)
+      await query.edit_message_text(text, reply_markup=admin_inline_keyboard())
+    elif action == "stats":
       users = DB.get("users", {})
       active_cnt = sum(1 for u in users.values() if has_active_sub(u))
       total_reqs = sum(int(u.get("requests_count", 0)) for u in users.values())
