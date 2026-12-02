@@ -290,10 +290,16 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
   user["awaiting"] = None
   save_state(DB)
   model_label = MODELS[user["model"]][0]
+  trial_hint = (
+      "🎁 Попробуй Нейрохрам бесплатно: активируй пробную подписку на 1 день "
+      "в разделе «⭐ Тарифы»!\n\n"
+      if not user.get("trial_used", False) else ""
+  )
   text = (
       "✨ AI Studio Bot\n\n"
       f"🤖 Модель: {model_label}\n"
       f"💎 Подписка: {format_sub_status(user)}\n\n"
+      f"{trial_hint}"
       "Используй кнопки внизу или напиши запрос.\n\n"
       "🔒 Для контроля качества и безопасности запросы и ответы сохраняются в журнале. "
       "Доступ к журналу есть только у администрации."
