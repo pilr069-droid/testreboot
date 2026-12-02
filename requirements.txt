@@ -1,4 +1,4 @@
-python-telegram-bot
+﻿python-telegram-bot
 httpx
 python-dotenv
 aiohttp>=3.9.0
