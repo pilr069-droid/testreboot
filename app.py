@@ -33,9 +33,17 @@ from telegram.request import HTTPXRequest
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
 
-if os.environ.get("RENDER") or os.environ.get("PORT"):
-  STATE_PATH = Path("/tmp/bot_state.json")
+_state_override = os.getenv("BOT_STATE_PATH", "").strip()
+_volume_path = (
+    os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+    or os.getenv("RENDER_DISK_MOUNT_PATH", "").strip()
+)
+if _state_override:
+  STATE_PATH = Path(_state_override)
+elif _volume_path:
+  STATE_PATH = Path(_volume_path) / "bot_state.json"
 else:
+  # Local fallback; configure a persistent volume on the hosting platform.
   STATE_PATH = BASE_DIR / "bot_state.json"
 
 load_dotenv(dotenv_path=ENV_PATH, override=True)
@@ -106,11 +114,17 @@ def load_state() -> dict:
     return default
 
 
+_STATE_LOCK = threading.Lock()
+
+
 def save_state(state: dict) -> None:
+  """Write state atomically to protect the JSON file from interrupted writes."""
   STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-  STATE_PATH.write_text(
-      json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
-  )
+  temp_path = STATE_PATH.with_name(STATE_PATH.name + ".tmp")
+  payload = json.dumps(state, ensure_ascii=False, indent=2)
+  with _STATE_LOCK:
+    temp_path.write_text(payload, encoding="utf-8")
+    temp_path.replace(STATE_PATH)
 
 
 DB = load_state()
@@ -125,6 +139,14 @@ def is_admin(update: Update) -> bool:
   if user.username and user.username.strip().lower() == ADMIN_USERNAME:
     return True
   return False
+
+
+def is_blocked_user(update: Update) -> bool:
+  effective_user = update.effective_user
+  if not effective_user or is_admin(update):
+    return False
+  info = DB.get("users", {}).get(str(effective_user.id), {})
+  return bool(info.get("blocked"))
 
 
 def get_user(user_id: int, username: str | None = None) -> dict:
@@ -243,6 +265,9 @@ def get_http_client(context: ContextTypes.DEFAULT_TYPE) -> httpx.AsyncClient:
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  if is_blocked_user(update):
+    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
   user = get_user(update.effective_user.id, update.effective_user.username)
   user["awaiting"] = None
   save_state(DB)
@@ -257,6 +282,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def show_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  if is_blocked_user(update):
+    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
   user = get_user(update.effective_user.id, update.effective_user.username)
   model_label = MODELS[user["model"]][0]
   text = (
@@ -271,6 +299,9 @@ async def show_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def show_plans(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  if is_blocked_user(update):
+    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
   user = get_user(update.effective_user.id, update.effective_user.username)
   text = (
       "⭐ Тарифы подписки (Telegram Stars)\n\n"
@@ -336,6 +367,9 @@ async def successful_payment_handler(
 
 
 async def prompt_promo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  if is_blocked_user(update):
+    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
   user = get_user(update.effective_user.id, update.effective_user.username)
   user["awaiting"] = "promo"
   save_state(DB)
@@ -368,6 +402,9 @@ def apply_promo(user_id: int, code_raw: str) -> tuple[bool, str]:
 
 
 async def choose_model(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  if is_blocked_user(update):
+    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
   user = get_user(update.effective_user.id, update.effective_user.username)
   await update.message.reply_text(
       "🤖 Выбери модель:", reply_markup=models_inline_keyboard(user["model"])
@@ -375,6 +412,9 @@ async def choose_model(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def clear_history(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  if is_blocked_user(update):
+    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
   user = get_user(update.effective_user.id, update.effective_user.username)
   user["history"] = []
   save_state(DB)
@@ -386,6 +426,9 @@ async def clear_history(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def list_available_models(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ):
+  if is_blocked_user(update):
+    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
   client = get_http_client(context)
   url = "https://generativelanguage.googleapis.com/v1beta/models"
   try:
@@ -425,6 +468,9 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
   await query.answer()
   data = query.data or ""
   user = get_user(query.from_user.id, query.from_user.username)
+  if user.get("blocked") and not is_admin(update):
+    await query.answer("⛔ Доступ ограничен.", show_alert=True)
+    return
 
   if data.startswith("set_model:"):
     model_key = data.split(":", 1)[1]
