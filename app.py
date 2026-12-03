@@ -553,7 +553,7 @@ def create_admin_stats_image(stats: dict) -> io.BytesIO:
       ("ВСЕГО ЗАПРОСОВ", stats.get("requests", 0), (255, 190, 94), "За всё время"),
       ("ЗА ПОСЛЕДНИЕ 24 ЧАСА", stats.get("requests_24h", 0), (91, 190, 255), "Активность за сутки"),
       ("ЗА ПОСЛЕДНИЕ 7 ДНЕЙ", stats.get("requests_7d", 0), (202, 139, 255), "Активность за неделю"),
-      ("ПОЛУЧЕНО ЗВЁЗД", stats.get("stars", 0), (255, 211, 105), "Всего Telegram Stars"),
+      ("ПОЛУЧЕНО ЗВЁЗД", stats.get("stars", 0), (255, 211, 105), "Всего звёзд Telegram"),
   ]
   positions = [(38, 198), (422, 198), (806, 198), (38, 365), (422, 365), (806, 365)]
   for (label, value, accent, hint), (x, y) in zip(cards, positions):
@@ -588,7 +588,7 @@ def create_admin_stats_image(stats: dict) -> io.BytesIO:
       count_text = str(count)
       draw.text((1060, y-2), count_text, font=label_font, fill=white)
 
-  draw.text((42, 852), "НЕЙРОХРАМ  •  ВАША AI-СТУДИЯ", font=body_font, fill=(125, 141, 179))
+  draw.text((42, 852), "НЕЙРОХРАМ  •  ВАША ИИ-СТУДИЯ", font=body_font, fill=(125, 141, 179))
   updated = dt.datetime.now(dt.timezone.utc).strftime("%d.%m.%Y  %H:%M UTC")
   draw.text((850, 852), f"ОБНОВЛЕНО: {updated}", font=body_font, fill=(125, 141, 179))
   output = io.BytesIO()
@@ -1379,7 +1379,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           f"⌛ Истекшие: {stats['expired']} · 🆓 Без подписки: {stats['no_sub']}\n"
           f"⚡ Всего запросов: {stats['requests']}\n"
           f"📈 За 24 часа: {stats['requests_24h']} · за 7 дней: {stats['requests_7d']}\n"
-          f"⭐ Получено Stars: {stats['stars']}\n"
+          f"⭐ Получено звёзд Telegram: {stats['stars']}\n"
           f"🎟 Промокодов: {stats['promos']}\n"
           f"🤖 Популярные модели: {top_model_text}\n"
           f"🕒 Обновлено: {dt.datetime.now(dt.timezone.utc).strftime('%d.%m.%Y %H:%M UTC')}"
