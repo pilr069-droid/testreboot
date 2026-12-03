@@ -3657,7 +3657,7 @@ async def post_shutdown(application: Application):
 
 
 async def _health_handler(request: web.Request) -> web.Response:
-  return web.Response(text="OK")
+  return web.Response(text="OK", headers={"Cache-Control": "no-store"})
 
 
 async def _dashboard_handler(request: web.Request) -> web.Response:
