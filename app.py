@@ -3672,7 +3672,7 @@ async def _dashboard_handler(request: web.Request) -> web.Response:
 
 def _admin_web_authorized(request: web.Request) -> bool:
   supplied = request.headers.get("Authorization", "")
-  if not ADMIN_WEB_TOKEN or len(ADMIN_WEB_TOKEN) < 32:
+  if not ADMIN_WEB_TOKEN or len(ADMIN_WEB_TOKEN) < 12:
     return False
   if not supplied.startswith("Bearer "):
     return False
