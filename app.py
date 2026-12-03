@@ -1702,13 +1702,14 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
   if data.startswith("history:prompt:"):
     raw_index = data.rsplit(":", 1)[1]
     entries = user.get("image_history", [])
-    if not raw_index.isdigit() or int(raw_index) >= len(entries):
+    prompt_index = len(entries) - 1 if raw_index == "last" else (int(raw_index) if raw_index.isdigit() else -1)
+    if prompt_index < 0 or prompt_index >= len(entries):
       await context.bot.send_message(
           chat_id=query.message.chat_id,
           text="Промпт этой генерации больше не найден.",
       )
       return
-    prompt = str(entries[int(raw_index)].get("prompt") or "").strip()
+    prompt = str(entries[prompt_index].get("prompt") or "").strip()
     await context.bot.send_message(
         chat_id=query.message.chat_id,
         text=("📋 ПРОМПТ ГЕНЕРАЦИИ\n\n" + prompt) if prompt else "Промпт не сохранился.",
@@ -1717,11 +1718,11 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
   if data.startswith("history:rate:"):
     parts = data.split(":")
-    if len(parts) != 4 or parts[2] not in ("up", "down") or not parts[3].isdigit():
+    if len(parts) != 4 or parts[2] not in ("up", "down"):
       return
-    index = int(parts[3])
     entries = user.get("image_history", [])
-    if index >= len(entries):
+    index = len(entries) - 1 if parts[3] == "last" else (int(parts[3]) if parts[3].isdigit() else -1)
+    if index < 0 or index >= len(entries):
       await context.bot.send_message(
           chat_id=query.message.chat_id,
           text="Запись уже недоступна. Открой историю заново.",
@@ -3081,11 +3082,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
           photo=bio,
           reply_markup=InlineKeyboardMarkup([
               [
-                  InlineKeyboardButton("👍", callback_data=f"history:rate:up:{len(user.get('image_history', []))}"),
-                  InlineKeyboardButton("👎", callback_data=f"history:rate:down:{len(user.get('image_history', []))}"),
+                  InlineKeyboardButton("👍", callback_data="history:rate:up:last"),
+                  InlineKeyboardButton("👎", callback_data="history:rate:down:last"),
               ],
-              [InlineKeyboardButton("📋 Показать промпт", callback_data=f"history:prompt:{len(user.get('image_history', []))}")],
-              [InlineKeyboardButton("🔁 Повторить генерацию", callback_data=f"history:repeat:{len(user.get('image_history', []))}")],
+              [InlineKeyboardButton("📋 Показать промпт", callback_data="history:prompt:last")],
+              [InlineKeyboardButton("🔁 Повторить генерацию", callback_data="history:repeat:last")],
               [InlineKeyboardButton("🖼 Мои генерации", callback_data="history:back")],
           ]),
       )
