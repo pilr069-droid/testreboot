@@ -9,6 +9,7 @@ from pathlib import Path
 import threading
 from aiohttp import web
 from dotenv import load_dotenv
+from PIL import Image, ImageDraw, ImageFont
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from telegram import (
@@ -507,6 +508,112 @@ def plans_inline_keyboard(user: dict | None = None) -> InlineKeyboardMarkup:
   ])
   return InlineKeyboardMarkup(buttons)
 
+
+
+def create_admin_stats_image(stats: dict) -> io.BytesIO:
+  """Render a compact, readable PNG dashboard for the admin statistics."""
+  width, height = 1080, 760
+  image = Image.new("RGB", (width, height))
+  draw = ImageDraw.Draw(image)
+  for y in range(height):
+    ratio = y / max(1, height - 1)
+    draw.line((0, y, width, y), fill=(int(12 + 9 * ratio), int(18 + 7 * ratio), int(38 + 18 * ratio)))
+
+  regular_paths = [
+      "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+      "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+      "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+  ]
+  bold_paths = [
+      "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+      "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+      "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+  ]
+
+  def font(paths, size):
+    for path in paths:
+      try:
+        return ImageFont.truetype(path, size=size)
+      except OSError:
+        pass
+    return ImageFont.load_default()
+
+  title_font, subtitle_font = font(bold_paths, 42), font(regular_paths, 22)
+  label_font, value_font = font(regular_paths, 20), font(bold_paths, 36)
+  small_font = font(regular_paths, 17)
+
+  draw.rounded_rectangle((48, 42, 1032, 112), radius=22, fill=(27, 38, 72))
+  draw.rounded_rectangle((48, 42, 58, 112), radius=5, fill=(128, 104, 255))
+  draw.text((82, 54), "NEUROKHRAM", font=title_font, fill=(245, 247, 255))
+  draw.text((84, 116), "ПАНЕЛЬ СТАТИСТИКИ", font=subtitle_font, fill=(164, 176, 210))
+
+  cards = [
+      ("ПОЛЬЗОВАТЕЛИ", stats.get("users", 0), (111, 130, 255)),
+      ("АКТИВНЫЕ ПОДПИСКИ", stats.get("active", 0), (77, 205, 166)),
+      ("ВСЕГО AI-ЗАПРОСОВ", stats.get("requests", 0), (255, 190, 92)),
+      ("ЗАПРОСЫ ЗА 24 ЧАСА", stats.get("requests_24h", 0), (98, 184, 255)),
+      ("ЗАПРОСЫ ЗА 7 ДНЕЙ", stats.get("requests_7d", 0), (196, 132, 255)),
+      ("ПОЛУЧЕНО STARS", stats.get("stars", 0), (255, 215, 105)),
+  ]
+  positions = [(48, 166), (385, 166), (722, 166), (48, 318), (385, 318), (722, 318)]
+  for (label, value, accent), (x, y) in zip(cards, positions):
+    draw.rounded_rectangle((x, y, x + 310, y + 132), radius=20, fill=(29, 39, 70), outline=(55, 68, 105), width=2)
+    draw.rounded_rectangle((x + 18, y + 20, x + 25, y + 112), radius=4, fill=accent)
+    draw.text((x + 42, y + 22), label, font=label_font, fill=(172, 184, 215))
+    draw.text((x + 42, y + 59), f"{int(value):,}".replace(",", " "), font=value_font, fill=(250, 251, 255))
+
+  draw.text((52, 488), "ПОПУЛЯРНЫЕ МОДЕЛИ", font=subtitle_font, fill=(229, 234, 250))
+  top_models = stats.get("top_models", [])
+  if not top_models:
+    draw.text((54, 535), "Пока нет данных о запросах", font=label_font, fill=(165, 177, 207))
+  else:
+    max_count = max(1, max(count for _, count in top_models))
+    for index, (name, count) in enumerate(top_models[:4]):
+      y = 532 + index * 47
+      draw.text((54, y), str(name)[:28], font=small_font, fill=(205, 214, 237))
+      left, right = 430, 930
+      draw.rounded_rectangle((left, y + 2, right, y + 22), radius=9, fill=(43, 55, 91))
+      fill_right = left + int((right - left) * count / max_count)
+      draw.rounded_rectangle((left, y + 2, max(left + 8, fill_right), y + 22), radius=9, fill=(126, 111, 255))
+      draw.text((950, y - 1), str(count), font=small_font, fill=(235, 239, 251))
+
+  draw.text((52, 724), "NEUROKHRAM  •  ADMIN DASHBOARD", font=small_font, fill=(116, 130, 168))
+  output = io.BytesIO()
+  output.name = "neurokhram_stats.png"
+  image.save(output, format="PNG", optimize=True)
+  output.seek(0)
+  return output
+
+
+def build_admin_stats() -> dict:
+  users = DB.get("users", {})
+  now = dt.datetime.now(dt.timezone.utc)
+  logs = DB.get("request_logs", [])
+  stamps = [(item, parse_dt(item.get("at"))) for item in logs if isinstance(item, dict)]
+  active = sum(1 for info in users.values() if has_active_sub(info))
+  expired = sum(1 for info in users.values() if info.get("sub_until") and not has_active_sub(info))
+  requests = sum(int(info.get("requests_count", 0)) for info in users.values())
+  requests_24h = sum(1 for _, stamp in stamps if stamp and stamp >= now - dt.timedelta(hours=24))
+  requests_7d = sum(1 for _, stamp in stamps if stamp and stamp >= now - dt.timedelta(days=7))
+  model_counts = {}
+  for item, _ in stamps:
+    model = item.get("model", "Неизвестно")
+    model_counts[model] = model_counts.get(model, 0) + 1
+  top_models = sorted(model_counts.items(), key=lambda pair: pair[1], reverse=True)[:4]
+  if not top_models:
+    selected = {}
+    for info in users.values():
+      key = info.get("model", DEFAULT_MODEL)
+      name = MODELS.get(key, (key, key))[0]
+      selected[name] = selected.get(name, 0) + 1
+    top_models = sorted(selected.items(), key=lambda pair: pair[1], reverse=True)[:4]
+  return {
+      "users": len(users), "active": active,
+      "expired": expired, "no_sub": len(users) - active - expired,
+      "requests": requests, "requests_24h": requests_24h,
+      "requests_7d": requests_7d, "stars": int(DB.get("total_stars", 0)),
+      "top_models": top_models, "promos": len(DB.get("promos", {})),
+  }
 
 def admin_inline_keyboard() -> InlineKeyboardMarkup:
   open_tickets = sum(1 for t in DB.get("tickets", {}).values() if t.get("status") == "open")
@@ -1248,33 +1355,28 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         buttons.append([InlineKeyboardButton("⬅️ В админ-панель", callback_data="adm:home")])
         await query.edit_message_text("\n".join(rows), reply_markup=InlineKeyboardMarkup(buttons))
     elif action == "stats":
-      users = DB.get("users", {})
-      active_cnt = sum(1 for u in users.values() if has_active_sub(u))
-      expired_cnt = sum(1 for u in users.values() if u.get("sub_until") and not has_active_sub(u))
-      no_sub_cnt = len(users) - active_cnt - expired_cnt
-      total_reqs = sum(int(u.get("requests_count", 0)) for u in users.values())
-      avg_reqs = round(total_reqs / len(users), 1) if users else 0
-      model_counts = {}
-      for info in users.values():
-        model_name = info.get("model", DEFAULT_MODEL)
-        model_counts[model_name] = model_counts.get(model_name, 0) + 1
-      top_models = sorted(model_counts.items(), key=lambda item: item[1], reverse=True)[:5]
-      model_text = "\n".join(
-          f"  • {MODELS.get(key, (key, key))[0]}: {count}" for key, count in top_models
-      ) or "  • Пока нет данных"
-      text = (
-          "📊 РАСШИРЕННАЯ СТАТИСТИКА НЕЙРОХРАМА\n\n"
-          f"👥 Всего пользователей: {len(users)}\n"
-          f"💎 Активные подписки: {active_cnt}\n"
-          f"⌛ Истекшие подписки: {expired_cnt}\n"
-          f"🆓 Без подписки: {no_sub_cnt}\n\n"
-          f"⚡ Всего AI-запросов: {total_reqs}\n"
-          f"📈 В среднем на пользователя: {avg_reqs}\n"
-          f"⭐ Получено звёзд: {DB.get('total_stars', 0)}\n"
-          f"🎟 Промокодов: {len(DB.get('promos', {}))}\n\n"
-          f"🤖 Популярные модели:\n{model_text}"
+      stats = build_admin_stats()
+      top_model_text = ", ".join(
+          f"{name} ({count})" for name, count in stats["top_models"][:3]
+      ) or "пока нет данных"
+      caption = (
+          "📊 СТАТИСТИКА НЕЙРОХРАМА\n"
+          f"👥 Пользователей: {stats['users']}\n"
+          f"💎 Активные подписки: {stats['active']}\n"
+          f"⌛ Истекшие: {stats['expired']} · 🆓 Без подписки: {stats['no_sub']}\n"
+          f"⚡ Всего запросов: {stats['requests']}\n"
+          f"📈 За 24 часа: {stats['requests_24h']} · за 7 дней: {stats['requests_7d']}\n"
+          f"⭐ Получено Stars: {stats['stars']}\n"
+          f"🎟 Промокодов: {stats['promos']}\n"
+          f"🤖 Популярные модели: {top_model_text}\n"
+          f"🕒 Обновлено: {dt.datetime.now(dt.timezone.utc).strftime('%d.%m.%Y %H:%M UTC')}"
       )
-      await query.edit_message_text(text, reply_markup=admin_inline_keyboard())
+      stats_image = create_admin_stats_image(stats)
+      await query.message.reply_photo(photo=stats_image, caption=caption[:1024])
+      await query.edit_message_text(
+          "✅ Статистика отправлена отдельной картинкой с подписью ниже.",
+          reply_markup=admin_inline_keyboard(),
+      )
     elif action == "broadcast":
       user["awaiting"] = "admin_broadcast_draft"
       user.pop("broadcast_draft", None)
