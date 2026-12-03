@@ -191,6 +191,10 @@ def save_state(state: dict) -> None:
 
 
 DB = load_state()
+if _STATE_ENCRYPTION_KEY is None:
+  print("ПРЕДУПРЕЖДЕНИЕ: BOT_STATE_ENCRYPTION_KEY не задан; bot_state.json не зашифрован.")
+else:
+  print("Шифрование файла состояния AES-256-GCM включено.")
 
 
 def is_admin(update: Update) -> bool:
