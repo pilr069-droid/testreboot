@@ -365,25 +365,45 @@ def profile_text(user: dict, telegram_user) -> str:
 
 def profile_inline_keyboard() -> InlineKeyboardMarkup:
   return InlineKeyboardMarkup([
-      [InlineKeyboardButton("🤖 Настроить модель", callback_data="profile:model")],
+      [InlineKeyboardButton("📊 Моя активность", callback_data="profile:activity")],
       [InlineKeyboardButton("⭐ Управление подпиской", callback_data="profile:plans")],
       [InlineKeyboardButton("🔄 Обновить профиль", callback_data="profile:refresh")],
   ])
 
 
-def profile_model_keyboard(current_key: str) -> InlineKeyboardMarkup:
-  buttons = []
-  for key, (label, _) in MODELS.items():
-    prefix = "✅ " if key == current_key else ""
-    buttons.append([
-        InlineKeyboardButton(
-            f"{prefix}{label}", callback_data=f"profile:set_model:{key}"
-        )
-    ])
-  buttons.append([
-      InlineKeyboardButton("⬅️ Назад в профиль", callback_data="profile:refresh")
-  ])
-  return InlineKeyboardMarkup(buttons)
+def profile_activity_text(user: dict, telegram_user) -> str:
+  uid = str(telegram_user.id)
+  logs = [
+      item for item in DB.get("request_logs", [])
+      if str(item.get("user_id")) == uid
+  ]
+  logs.sort(key=lambda item: item.get("at", ""), reverse=True)
+  now = dt.datetime.now(dt.timezone.utc)
+  month_count = sum(
+      1 for item in logs
+      if (stamp := parse_dt(item.get("at")))
+      and stamp.year == now.year and stamp.month == now.month
+  )
+  last_seen = "пока нет данных"
+  if logs:
+    last_seen = logs[0].get("at", "")[:16].replace("T", " ") + " UTC"
+  recent_lines = [
+      f"• {item.get('at', '')[:16].replace('T', ' ')} · {item.get('model', '—')}"
+      for item in logs[:5]
+  ]
+  recent_text = "\n".join(recent_lines) if recent_lines else "Запросов пока нет."
+  return (
+      "📊 МОЯ АКТИВНОСТЬ\n"
+      "━━━━━━━━━━━━━━━━━━\n"
+      f"⚡ Всего запросов: {int(user.get('requests_count', 0))}\n"
+      f"📅 Запросов в этом месяце: {month_count}\n"
+      f"🕒 Последняя активность: {last_seen}\n"
+      f"🧾 Записей в истории: {len(logs)}\n\n"
+      "🗂 ПОСЛЕДНИЕ ЗАПРОСЫ\n"
+      f"{recent_text}\n"
+      "━━━━━━━━━━━━━━━━━━\n"
+      "История запросов хранится ограниченное время."
+  )
 
 
 async def show_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -589,27 +609,12 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     return
 
-  if data == "profile:model":
+  if data == "profile:activity":
     await query.edit_message_text(
-        "🤖 ВЫБОР МОДЕЛИ\n\nВыбери модель, которая будет использоваться для новых запросов:",
-        reply_markup=profile_model_keyboard(user.get("model", DEFAULT_MODEL)),
-    )
-    return
-
-  if data.startswith("profile:set_model:"):
-    model_key = data.split(":", 2)[2]
-    if model_key not in MODELS:
-      await query.edit_message_text(
-          "⚠️ Эта модель больше недоступна.",
-          reply_markup=profile_inline_keyboard(),
-      )
-      return
-    user["model"] = model_key
-    save_state(DB)
-    await query.edit_message_text(
-        f"✅ Модель изменена: {MODELS[model_key][0]}\n\n"
-        + profile_text(user, query.from_user),
-        reply_markup=profile_inline_keyboard(),
+        profile_activity_text(user, query.from_user),
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("⬅️ Назад в профиль", callback_data="profile:refresh")]
+        ]),
     )
     return
 
