@@ -2731,6 +2731,9 @@ async def _subscription_reminder_loop(application: Application) -> None:
           continue
         remaining = (until - now).total_seconds()
         if remaining <= 0:
+          # Не рассылаем старым аккаунтам уведомления о давно истёкших тарифах.
+          if remaining < -24 * 60 * 60:
+            continue
           kind = "expired"
         elif remaining <= 24 * 60 * 60:
           kind = "1d"
@@ -2740,7 +2743,10 @@ async def _subscription_reminder_loop(application: Application) -> None:
           continue
 
         expiry_key = until.isoformat()
-        notices = user.setdefault("subscription_notices", {})
+        notices = user.get("subscription_notices")
+        if not isinstance(notices, dict):
+          notices = {}
+          user["subscription_notices"] = notices
         if notices.get(kind) == expiry_key:
           continue
         try:
