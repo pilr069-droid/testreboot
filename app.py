@@ -1694,9 +1694,44 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ],
             [InlineKeyboardButton("📋 Показать промпт", callback_data=f"history:prompt:{int(raw_index)}")],
             [InlineKeyboardButton("🔁 Повторить генерацию", callback_data=f"history:repeat:{int(raw_index)}")],
+            [InlineKeyboardButton("🗑 Удалить из истории", callback_data=f"history:delete:{int(raw_index)}")],
             [InlineKeyboardButton("⬅️ К моим генерациям", callback_data="history:back")],
         ]),
     )
+    return
+
+  if data.startswith("history:delete:"):
+    raw_index = data.rsplit(":", 1)[1]
+    entries = user.get("image_history", [])
+    delete_index = len(entries) - 1 if raw_index == "last" else (int(raw_index) if raw_index.isdigit() else -1)
+    if delete_index < 0 or delete_index >= len(entries):
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text="Эта запись уже удалена или недоступна.",
+      )
+      return
+    removed = entries.pop(delete_index)
+    save_state(DB)
+    await context.bot.send_message(
+        chat_id=query.message.chat_id,
+        text="🗑 Генерация удалена из твоей истории. Само сообщение с изображением в чате не удаляется.",
+    )
+    remaining = user.get("image_history", [])
+    if remaining:
+      buttons = []
+      for index in range(len(remaining) - 1, max(-1, len(remaining) - 11), -1):
+        item = remaining[index]
+        stamp = parse_dt(item.get("at"))
+        date_label = stamp.astimezone().strftime("%d.%m %H:%M") if stamp else "без даты"
+        buttons.append([InlineKeyboardButton(
+            f"🖼 {date_label} · {str(item.get('model', 'Модель'))[:22]}",
+            callback_data=f"history:view:{index}",
+        )])
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text=f"🖼 ТВОИ ГЕНЕРАЦИИ\n\nСохранено изображений: {len(remaining)} из 20.",
+          reply_markup=InlineKeyboardMarkup(buttons),
+      )
     return
 
   if data.startswith("history:prompt:"):
@@ -3087,6 +3122,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
               ],
               [InlineKeyboardButton("📋 Показать промпт", callback_data="history:prompt:last")],
               [InlineKeyboardButton("🔁 Повторить генерацию", callback_data="history:repeat:last")],
+              [InlineKeyboardButton("🗑 Удалить из истории", callback_data="history:delete:last")],
               [InlineKeyboardButton("🖼 Мои генерации", callback_data="history:back")],
           ]),
       )
