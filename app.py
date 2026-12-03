@@ -324,21 +324,61 @@ async def show_support(update: Update, context: ContextTypes.DEFAULT_TYPE):
     save_state(DB)
     await update.message.reply_text("🆘 Поддержка Нейрохрама\nОпиши проблему одним сообщением — администратор ответит здесь. Для отмены напиши «отмена».")
 
+def profile_text(user: dict, telegram_user) -> str:
+  model_label = MODELS.get(user.get("model", DEFAULT_MODEL), MODELS[DEFAULT_MODEL])[0]
+  until = parse_dt(user.get("sub_until"))
+  now = dt.datetime.now(dt.timezone.utc)
+  if until and until > now:
+    remaining = until - now
+    total_hours = max(1, int(remaining.total_seconds() // 3600))
+    remaining_text = f"{total_hours // 24} дн. {total_hours % 24} ч."
+    subscription_details = (
+        f"💎 Подписка: активна\n"
+        f"📅 Действует до: {until.strftime('%d.%m.%Y %H:%M UTC')}\n"
+        f"⏳ Осталось: {remaining_text}"
+    )
+  else:
+    subscription_details = "💎 Подписка: не активна"
+  ticket_counts = [
+      ticket for ticket in DB.get("tickets", {}).values()
+      if str(ticket.get("user_id")) == str(telegram_user.id)
+  ]
+  open_tickets = sum(1 for ticket in ticket_counts if ticket.get("status") == "open")
+  trial_status = "уже использована" if user.get("trial_used") else "доступна"
+  username = f"@{telegram_user.username}" if telegram_user.username else "не указан"
+  return (
+      "👤 ЛИЧНЫЙ КАБИНЕТ НЕЙРОХРАМА\n"
+      "━━━━━━━━━━━━━━━━━━\n"
+      f"🙍 Аккаунт: {username}\n"
+      f"🆔 Telegram ID: {telegram_user.id}\n\n"
+      f"{subscription_details}\n"
+      f"🎁 Пробный период: {trial_status}\n\n"
+      f"🤖 Текущая модель: {model_label}\n"
+      f"⚡ Всего запросов: {int(user.get('requests_count', 0))}\n"
+      f"🧠 Контекст диалога: {len(user.get('history', []))}/{MAX_HISTORY}\n"
+      f"🎫 Обращения в поддержку: {len(ticket_counts)} "
+      f"(открытых: {open_tickets})\n"
+      "━━━━━━━━━━━━━━━━━━\n"
+      "Управляй подпиской и настройками с помощью кнопок ниже."
+  )
+
+
+def profile_inline_keyboard() -> InlineKeyboardMarkup:
+  return InlineKeyboardMarkup([
+      [InlineKeyboardButton("🔄 Обновить профиль", callback_data="profile:refresh")],
+      [InlineKeyboardButton("⭐ Управление подпиской", callback_data="profile:plans")],
+  ])
+
+
 async def show_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
   if is_blocked_user(update):
     await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
     return
   user = get_user(update.effective_user.id, update.effective_user.username)
-  model_label = MODELS[user["model"]][0]
-  text = (
-      "👤 Профиль\n\n"
-      f"🆔 ID: {update.effective_user.id}\n"
-      f"🤖 Модель: {model_label}\n"
-      f"💎 Подписка: {format_sub_status(user)}\n"
-      f"💬 Память: {len(user['history'])}/{MAX_HISTORY}\n"
-      f"⚡ Запросов: {user['requests_count']}"
+  await update.message.reply_text(
+      profile_text(user, update.effective_user),
+      reply_markup=profile_inline_keyboard(),
   )
-  await update.message.reply_text(text, reply_markup=main_keyboard(update))
 
 
 async def show_plans(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -524,6 +564,22 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
   user = get_user(query.from_user.id, query.from_user.username)
   if user.get("blocked") and not is_admin(update):
     await query.edit_message_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
+
+  if data == "profile:refresh":
+    await query.edit_message_text(
+        profile_text(user, query.from_user),
+        reply_markup=profile_inline_keyboard(),
+    )
+    return
+
+  if data == "profile:plans":
+    text = (
+        "⭐ УПРАВЛЕНИЕ ПОДПИСКОЙ\n\n"
+        f"Текущий статус: {format_sub_status(user)}\n\n"
+        "Выбери подходящий тариф:"
+    )
+    await query.edit_message_text(text, reply_markup=plans_inline_keyboard(user))
     return
 
   if data.startswith("support:reply:"):
