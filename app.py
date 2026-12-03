@@ -800,7 +800,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return
   await query.answer()
   user = get_user(query.from_user.id, query.from_user.username)
-  if data.startswith("adm:"):
+  if data.startswith("adm:") and is_admin(update):
     audit = DB.setdefault("admin_audit", [])
     audit.append({
         "at": dt.datetime.now(dt.timezone.utc).isoformat(),
