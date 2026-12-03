@@ -1,6 +1,7 @@
-﻿import asyncio
+import asyncio
 import base64
 import datetime as dt
+from collections import deque
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import threading
 from aiohttp import web
 from dotenv import load_dotenv
 import httpx
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -80,6 +82,33 @@ FALLBACK_MODELS = [
 MAX_HISTORY = 20
 REQUEST_TIMEOUT = 12.0
 
+# Базовые лимиты против спама и перегрузки API.
+MAX_MESSAGE_CHARS = 8000
+USER_REQUEST_LIMIT = 6
+USER_REQUEST_WINDOW = 60
+GLOBAL_REQUEST_LIMIT = 60
+GLOBAL_REQUEST_WINDOW = 60
+_user_request_times: dict[int, deque] = {}
+_global_request_times: deque = deque()
+_rate_limit_lock = threading.Lock()
+
+# Ключ AES-256-GCM задаётся в Railway как BOT_STATE_ENCRYPTION_KEY:
+# Base64 от ровно 32 случайных байт. Ключ нельзя хранить в GitHub.
+_STATE_ENCRYPTION_PREFIX = b"NEURO_AESGCM_V1:"
+_STATE_ENCRYPTION_KEY_RAW = os.getenv("BOT_STATE_ENCRYPTION_KEY", "").strip()
+_STATE_ENCRYPTION_KEY = None
+if _STATE_ENCRYPTION_KEY_RAW:
+  try:
+    _STATE_ENCRYPTION_KEY = base64.urlsafe_b64decode(
+        _STATE_ENCRYPTION_KEY_RAW.encode("ascii")
+    )
+    if len(_STATE_ENCRYPTION_KEY) != 32:
+      raise ValueError("Ключ должен декодироваться ровно в 32 байта")
+  except Exception as exc:
+    raise RuntimeError(
+        "BOT_STATE_ENCRYPTION_KEY должен быть Base64-ключом AES-256 (32 байта)."
+    ) from exc
+
 PLANS = {
     "plan_3d": {"title": "Подписка на 3 дня", "days": 3, "stars": 11},
     "plan_7d": {"title": "Подписка на 7 дней", "days": 7, "stars": 17},
@@ -100,7 +129,26 @@ def load_state() -> dict:
   if not STATE_PATH.exists():
     return default
   try:
-    data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    raw_state = STATE_PATH.read_bytes()
+    if raw_state.startswith(_STATE_ENCRYPTION_PREFIX):
+      if _STATE_ENCRYPTION_KEY is None:
+        raise RuntimeError(
+            "Файл состояния зашифрован, но BOT_STATE_ENCRYPTION_KEY не задан."
+        )
+      encrypted_payload = base64.b64decode(
+          raw_state[len(_STATE_ENCRYPTION_PREFIX):]
+      )
+      if len(encrypted_payload) < 13:
+        raise ValueError("Повреждён зашифрованный файл состояния")
+      nonce, ciphertext = encrypted_payload[:12], encrypted_payload[12:]
+      plaintext = AESGCM(_STATE_ENCRYPTION_KEY).decrypt(
+          nonce, ciphertext, b"neurokhram-state-v1"
+      )
+      data = json.loads(plaintext.decode("utf-8"))
+    else:
+      # Старый JSON читается для безопасной миграции; при следующем сохранении
+      # файл будет записан в зашифрованном виде, если ключ задан.
+      data = json.loads(raw_state.decode("utf-8-sig"))
     if not isinstance(data, dict):
       return default
     data.setdefault("users", {})
@@ -127,9 +175,18 @@ def save_state(state: dict) -> None:
   """Write state atomically to protect the JSON file from interrupted writes."""
   STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
   temp_path = STATE_PATH.with_name(STATE_PATH.name + ".tmp")
-  payload = json.dumps(state, ensure_ascii=False, indent=2)
+  payload = json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8")
+  if _STATE_ENCRYPTION_KEY is not None:
+    nonce = os.urandom(12)
+    ciphertext = AESGCM(_STATE_ENCRYPTION_KEY).encrypt(
+        nonce, payload, b"neurokhram-state-v1"
+    )
+    payload = _STATE_ENCRYPTION_PREFIX + base64.b64encode(nonce + ciphertext)
   with _STATE_LOCK:
-    temp_path.write_text(payload, encoding="utf-8")
+    with temp_path.open("wb") as temp_file:
+      temp_file.write(payload)
+      temp_file.flush()
+      os.fsync(temp_file.fileno())
     temp_path.replace(STATE_PATH)
 
 
@@ -145,6 +202,34 @@ def is_admin(update: Update) -> bool:
   if user.username and user.username.strip().lower() == ADMIN_USERNAME:
     return True
   return False
+
+
+def allow_ai_request(user_id: int, is_admin_user: bool = False) -> tuple[bool, int]:
+  """In-memory per-user and global sliding-window rate limiter."""
+  if is_admin_user:
+    return True, 0
+  now = dt.datetime.now(dt.timezone.utc).timestamp()
+  with _rate_limit_lock:
+    user_times = _user_request_times.setdefault(user_id, deque())
+    while user_times and now - user_times[0] >= USER_REQUEST_WINDOW:
+      user_times.popleft()
+    while _global_request_times and now - _global_request_times[0] >= GLOBAL_REQUEST_WINDOW:
+      _global_request_times.popleft()
+    if len(user_times) >= USER_REQUEST_LIMIT:
+      return False, max(1, int(USER_REQUEST_WINDOW - (now - user_times[0])))
+    if len(_global_request_times) >= GLOBAL_REQUEST_LIMIT:
+      return False, max(1, int(GLOBAL_REQUEST_WINDOW - (now - _global_request_times[0])))
+    user_times.append(now)
+    _global_request_times.append(now)
+    # Не даём карте лимитов бесконечно расти при большом числе одноразовых ID.
+    if len(_user_request_times) > 10000:
+      stale_ids = [
+          uid for uid, stamps in _user_request_times.items()
+          if not stamps or now - stamps[-1] >= USER_REQUEST_WINDOW
+      ]
+      for uid in stale_ids[:5000]:
+        _user_request_times.pop(uid, None)
+    return True, 0
 
 
 def is_blocked_user(update: Update) -> bool:
@@ -1086,6 +1171,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return
   user_id = update.effective_user.id
   user_text = update.message.text.strip()
+  if len(user_text) > MAX_MESSAGE_CHARS:
+    await update.message.reply_text(
+        f"⚠️ Сообщение слишком длинное. Максимум {MAX_MESSAGE_CHARS} символов."
+    )
+    return
   user = get_user(user_id, update.effective_user.username)
   if user.get("blocked") and not is_admin(update):
     await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
@@ -1289,6 +1379,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "⛔ Подписка не активна. Чтобы продолжить пользоваться нейросетью, "
         "выбери подходящий тариф ниже.",
         reply_markup=plans_inline_keyboard(user),
+    )
+    return
+
+  allowed, retry_after = allow_ai_request(user_id, is_admin(update))
+  if not allowed:
+    await update.message.reply_text(
+        f"⏳ Слишком много запросов. Попробуй снова через {retry_after} сек."
     )
     return
 
