@@ -3674,6 +3674,19 @@ async def _health_handler(request: web.Request) -> web.Response:
 
 
 async def _mascot_image_handler(request: web.Request) -> web.Response:
+  if DB.get("dashboard_mascot_enabled", True) is not True:
+    return web.Response(status=404, text="Mascot disabled",
+                        headers={"Cache-Control": "no-store"})
+  custom_path = STATE_PATH.parent / "dashboard_mascot.webp"
+  if custom_path.is_file():
+    try:
+      return web.Response(
+          body=custom_path.read_bytes(),
+          content_type="image/webp",
+          headers={"Cache-Control": "no-store"},
+      )
+    except OSError:
+      pass
   asset_path = BASE_DIR / "assets" / "mascot.webp.b64"
   if not asset_path.exists():
     return web.Response(status=404, text="Not found")
@@ -3682,7 +3695,75 @@ async def _mascot_image_handler(request: web.Request) -> web.Response:
   except Exception:
     return web.Response(status=500, text="Asset unavailable")
   return web.Response(body=image_bytes, content_type="image/webp",
-                      headers={"Cache-Control": "public, max-age=86400"})
+                      headers={"Cache-Control": "no-store"})
+
+
+async def _admin_appearance_api(request: web.Request) -> web.Response:
+  if not _admin_web_authorized(request):
+    return web.json_response({"error": "unauthorized"}, status=401)
+  custom_path = STATE_PATH.parent / "dashboard_mascot.webp"
+  if request.method == "GET":
+    return web.json_response({
+        "enabled": DB.get("dashboard_mascot_enabled", True) is True,
+        "custom_image": custom_path.is_file(),
+        "persistent_volume": _USING_PERSISTENT_VOLUME,
+    })
+  if request.method != "POST":
+    return web.json_response({"error": "method_not_allowed"}, status=405)
+  try:
+    form = await request.post()
+  except Exception:
+    return web.json_response({"error": "invalid_form_or_file_too_large"}, status=400)
+  enabled_value = str(form.get("enabled", "")).strip().lower()
+  if enabled_value in {"true", "1", "on"}:
+    DB["dashboard_mascot_enabled"] = True
+  elif enabled_value in {"false", "0", "off"}:
+    DB["dashboard_mascot_enabled"] = False
+  remove_custom = str(form.get("remove_custom", "")).strip().lower() in {"true", "1", "on"}
+  upload = form.get("image")
+  if remove_custom:
+    try:
+      custom_path.unlink(missing_ok=True)
+    except OSError:
+      return web.json_response({"error": "cannot_remove_custom_image"}, status=500)
+  if isinstance(upload, web.FileField) and upload.file:
+    raw = upload.file.read(6 * 1024 * 1024 + 1)
+    if len(raw) > 6 * 1024 * 1024:
+      return web.json_response({"error": "image_too_large_max_6mb"}, status=413)
+    try:
+      with Image.open(io.BytesIO(raw)) as source:
+        if source.format not in {"PNG", "JPEG", "WEBP", "GIF"}:
+          raise ValueError("unsupported_image_format")
+        if source.width < 64 or source.height < 64 or source.width * source.height > 20_000_000:
+          raise ValueError("invalid_image_dimensions")
+        source.seek(0)
+        converted = source.convert("RGBA" if "A" in source.getbands() else "RGB")
+        converted.thumbnail((1200, 1200))
+        output = io.BytesIO()
+        converted.save(output, format="WEBP", quality=88, method=5)
+        image_bytes = output.getvalue()
+      custom_path.parent.mkdir(parents=True, exist_ok=True)
+      temp_path = custom_path.with_suffix(".webp.tmp")
+      temp_path.write_bytes(image_bytes)
+      temp_path.replace(custom_path)
+      DB["dashboard_mascot_enabled"] = True
+    except Exception:
+      return web.json_response({
+          "error": "invalid_image",
+          "message": "Не удалось обработать изображение. Выбери PNG, JPG, WEBP или GIF.",
+      }, status=400)
+  save_state(DB)
+  _record_web_admin_action(
+      "dashboard_mascot_updated",
+      "enabled" if DB.get("dashboard_mascot_enabled", True) else "disabled",
+  )
+  return web.json_response({
+      "ok": True,
+      "enabled": DB.get("dashboard_mascot_enabled", True) is True,
+      "custom_image": custom_path.is_file(),
+      "persistent_volume": _USING_PERSISTENT_VOLUME,
+      "message": "Настройки внешнего вида сохранены.",
+  })
 
 
 def _dashboard_handler(request: web.Request) -> web.Response:
@@ -4076,7 +4157,7 @@ def _start_background_web_server() -> None:
     asyncio.set_event_loop(loop)
 
     async def _serve() -> None:
-      web_app = web.Application()
+      web_app = web.Application(client_max_size=8 * 1024 * 1024)
       web_app.router.add_get("/", _dashboard_handler)
       web_app.router.add_get("/admin", _dashboard_handler)
       web_app.router.add_get("/health", _health_handler)
@@ -4089,6 +4170,7 @@ def _start_background_web_server() -> None:
       web_app.router.add_get("/api/admin/payments", _admin_payments_api)
       web_app.router.add_get("/api/admin/system", _admin_system_api)
       web_app.router.add_get("/assets/mascot.webp", _mascot_image_handler)
+      web_app.router.add_route("*", "/api/admin/appearance", _admin_appearance_api)
       web_app.router.add_post("/api/admin/users/{user_id}/action", _admin_user_action_api)
       web_app.router.add_get("/api/admin/audit", _admin_audit_api)
       web_app.router.add_post("/api/admin/backup", _admin_backup_api)
