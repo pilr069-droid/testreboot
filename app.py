@@ -414,6 +414,7 @@ def get_user(user_id: int, username: str | None = None) -> dict:
         "sub_until": None,
         "awaiting": None,
         "requests_count": 0,
+        "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
     }
     save_state(DB)
   u = users[key]
@@ -470,6 +471,60 @@ def format_sub_status(user: dict) -> str:
         f"Активна до {until.strftime('%d.%m.%Y %H:%M UTC')} (~{days_left} дн.)"
     )
   return "Неактивна"
+
+
+def admin_user_card_text(target_id: str, info: dict) -> str:
+  username = "@" + info.get("username", "") if info.get("username") else "не указан"
+  access_status = "🚫 Заблокирован" if info.get("blocked") else "✅ Активен"
+  model_label = MODELS.get(
+      info.get("model", DEFAULT_MODEL), (info.get("model", "—"), "")
+  )[0]
+  created_at = parse_dt(info.get("created_at"))
+  created_text = (
+      created_at.strftime("%d.%m.%Y %H:%M UTC")
+      if created_at else "нет данных (старый профиль)"
+  )
+  user_logs = [
+      item for item in DB.get("request_logs", [])
+      if str(item.get("user_id")) == str(target_id)
+  ]
+  user_logs.sort(key=lambda item: item.get("at", ""), reverse=True)
+  last_activity = (
+      user_logs[0].get("at", "")[:16].replace("T", " ") + " UTC"
+      if user_logs else "нет данных"
+  )
+  user_tickets = [
+      ticket for ticket in DB.get("tickets", {}).values()
+      if str(ticket.get("user_id")) == str(target_id)
+  ]
+  open_tickets = sum(1 for ticket in user_tickets if ticket.get("status") == "open")
+  trial_status = "использован" if info.get("trial_used") else "не использован"
+  return (
+      "👤 КАРТОЧКА ПОЛЬЗОВАТЕЛЯ\n"
+      "━━━━━━━━━━━━━━━━━━\n"
+      f"🆔 Telegram ID: {target_id}\n"
+      f"🙍 Username: {username}\n"
+      f"🔐 Доступ: {access_status}\n"
+      f"💎 Подписка: {format_sub_status(info)}\n"
+      f"📅 Регистрация: {created_text}\n\n"
+      f"⚡ Всего запросов: {int(info.get('requests_count', 0))}\n"
+      f"🧾 Записей в журнале: {len(user_logs)}\n"
+      f"🕒 Последняя активность: {last_activity}\n"
+      f"🤖 Модель: {model_label}\n"
+      f"🧠 Контекст: {len(info.get('history', []))}/{MAX_HISTORY}\n"
+      f"🎁 Пробный период: {trial_status}\n"
+      f"🎫 Тикеты: {len(user_tickets)} (открытых: {open_tickets})"
+  )
+
+
+def admin_user_card_keyboard(target_id: str, info: dict) -> InlineKeyboardMarkup:
+  return InlineKeyboardMarkup([
+      [InlineKeyboardButton(
+          "🔓 Разблокировать" if info.get("blocked") else "🚫 Заблокировать",
+          callback_data=f"adm:toggleblock:{target_id}",
+      )],
+      [InlineKeyboardButton("⬅️ В админ-панель", callback_data="adm:home")],
+  ])
 
 
 def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
@@ -1255,19 +1310,9 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       if not info:
         await query.edit_message_text("Пользователь не найден.", reply_markup=admin_inline_keyboard())
         return
-      username = "@" + info.get("username", "") if info.get("username") else "не указан"
-      status = "🚫 Заблокирован" if info.get("blocked") else "✅ Активен"
-      sub = info.get("sub_until") or "нет подписки"
-      keyboard = InlineKeyboardMarkup([
-          [InlineKeyboardButton("🔓 Разблокировать" if info.get("blocked") else "🚫 Заблокировать",
-                                callback_data=f"adm:toggleblock:{target_id}")],
-          [InlineKeyboardButton("⬅️ В админ-панель", callback_data="adm:home")],
-      ])
       await query.edit_message_text(
-          f"👤 Пользователь {target_id}\n{username}\n{status}\n"
-          f"⚡ Запросов: {info.get('requests_count', 0)}\n💎 Подписка до: {sub}\n"
-          f"🤖 Модель: {MODELS.get(info.get('model', DEFAULT_MODEL), (info.get('model'),))[0]}",
-          reply_markup=keyboard,
+          admin_user_card_text(target_id, info),
+          reply_markup=admin_user_card_keyboard(target_id, info),
       )
     elif action.startswith("toggleblock:"):
       target_id = action.split(":", 1)[1]
@@ -1663,31 +1708,42 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       return
     if awaiting == "admin_find_user" and is_admin(update):
       needle = user_text.strip().lstrip("@").lower()
-      target = None
-      if needle.isdigit() and needle in DB.get("users", {}):
-        target = needle
+      users = DB.get("users", {})
+      if needle.isdigit():
+        target = needle if needle in users else None
+        matches = [(target, users[target])] if target else []
       else:
-        for uid, info in DB.get("users", {}).items():
-          if str(info.get("username", "")).lower() == needle:
-            target = uid
-            break
-      if target:
-        info = DB["users"][target]
-        username = "@" + info.get("username", "") if info.get("username") else "не указан"
-        status = "🚫 Заблокирован" if info.get("blocked") else "✅ Активен"
-        keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🔓 Разблокировать" if info.get("blocked") else "🚫 Заблокировать",
-                                  callback_data=f"adm:toggleblock:{target}")],
-            [InlineKeyboardButton("⬅️ В админ-панель", callback_data="adm:home")],
-        ])
+        exact = [
+            (uid, info) for uid, info in users.items()
+            if str(info.get("username", "")).lower() == needle
+        ]
+        matches = exact or [
+            (uid, info) for uid, info in users.items()
+            if needle and needle in str(info.get("username", "")).lower()
+        ]
+      if len(matches) == 1:
+        target, info = matches[0]
         await update.message.reply_text(
-            f"👤 {target} | {username}\n{status}\n"
-            f"⚡ Запросов: {info.get('requests_count', 0)}\n"
-            f"💎 Подписка до: {info.get('sub_until') or 'нет подписки'}",
-            reply_markup=keyboard,
+            admin_user_card_text(target, info),
+            reply_markup=admin_user_card_keyboard(target, info),
+        )
+      elif matches:
+        buttons = []
+        for target, info in matches[:15]:
+          label = "@" + info.get("username", "") if info.get("username") else target
+          buttons.append([InlineKeyboardButton(
+              f"{label} · ID {target}",
+              callback_data=f"adm:user:{target}",
+          )])
+        buttons.append([InlineKeyboardButton("⬅️ В админ-панель", callback_data="adm:home")])
+        await update.message.reply_text(
+            f"🔎 Найдено совпадений: {len(matches)}. Выбери пользователя:",
+            reply_markup=InlineKeyboardMarkup(buttons),
         )
       else:
-        await update.message.reply_text("Не нашёл пользователя. Проверь ID или username.")
+        await update.message.reply_text(
+            "Не нашёл пользователя. Проверь Telegram ID или username."
+        )
       return
     if awaiting == "admin_broadcast_draft" and is_admin(update):
       if len(user_text) > 3500:
