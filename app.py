@@ -1580,6 +1580,15 @@ async def ask_gemini(
     return text, images, None
   except httpx.HTTPStatusError as e:
     status = e.response.status_code
+    if is_image_model:
+      # Never route image-generation requests to a text-only fallback model.
+      detail = (e.response.text or "")[:500].replace("\\n", " ")
+      print(f"Ошибка Gemini image API: HTTP {status}: {detail}")
+      if status == 429:
+        return "⏳ Nano Banana: исчерпан лимит запросов Gemini (429). Попробуй позже.", [], None
+      if status in (502, 503, 504):
+        return f"🔴 Nano Banana временно недоступна (Gemini HTTP {status}). Попробуй позже.", [], None
+      return f"⚠️ Ошибка Nano Banana: Gemini вернул HTTP {status}. Подробности доступны в логах сервера.", [], None
     if status not in (429, 502, 503, 504):
       raise
     error_message = (
@@ -1588,8 +1597,14 @@ async def ask_gemini(
         if status == 429
         else f"🔴 Сервер Gemini перегружен ({status}), резервная модель недоступна."
     )
-  except httpx.RequestError:
+  except httpx.RequestError as e:
+    if is_image_model:
+      print("Сетевая ошибка Gemini image API:", type(e).__name__)
+      return "⏱️ Nano Banana: не удалось подключиться к Gemini. Попробуй позже.", [], None
     error_message = "⏱️ Gemini недоступен, а резервная модель не ответила."
+
+  if is_image_model:
+    return "⚠️ Nano Banana не смогла создать изображение. Проверь запрос и попробуй ещё раз.", [], None
 
   try:
     answer = await _call_openrouter_once(client, history)
