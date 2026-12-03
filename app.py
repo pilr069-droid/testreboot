@@ -804,12 +804,24 @@ def build_admin_stats() -> dict:
       name = MODELS.get(key, (key, key))[0]
       selected[name] = selected.get(name, 0) + 1
     top_models = sorted(selected.items(), key=lambda pair: pair[1], reverse=True)[:4]
+  image_feedback_up = sum(
+      int((info.get("image_feedback") or {}).get("up", 0))
+      for info in users.values()
+      if isinstance(info.get("image_feedback"), dict)
+  )
+  image_feedback_down = sum(
+      int((info.get("image_feedback") or {}).get("down", 0))
+      for info in users.values()
+      if isinstance(info.get("image_feedback"), dict)
+  )
   return {
       "users": len(users), "active": active,
       "expired": expired, "no_sub": len(users) - active - expired,
       "requests": requests, "requests_24h": requests_24h,
       "requests_7d": requests_7d, "stars": int(DB.get("total_stars", 0)),
       "top_models": top_models, "promos": len(DB.get("promos", {})),
+      "image_feedback_up": image_feedback_up,
+      "image_feedback_down": image_feedback_down,
   }
 
 def admin_inline_keyboard() -> InlineKeyboardMarkup:
@@ -2313,6 +2325,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           f"⚡ Всего запросов: {stats['requests']}\n"
           f"📈 За 24 часа: {stats['requests_24h']} · за 7 дней: {stats['requests_7d']}\n"
           f"⭐ Получено звёзд Telegram: {stats['stars']}\n"
+          f"🖼 Оценки генераций: 👍 {stats['image_feedback_up']} · 👎 {stats['image_feedback_down']}\n"
           f"🎟 Промокодов: {stats['promos']}\n"
           f"🤖 Популярные модели: {top_model_text}\n"
           f"🕒 Обновлено: {dt.datetime.now(dt.timezone.utc).strftime('%d.%m.%Y %H:%M UTC')}"
