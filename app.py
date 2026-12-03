@@ -1693,10 +1693,56 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 InlineKeyboardButton(("👎 Выбрано" if rating == -1 else "👎"), callback_data=f"history:rate:down:{int(raw_index)}"),
             ],
             [InlineKeyboardButton("📋 Показать промпт", callback_data=f"history:prompt:{int(raw_index)}")],
+            [InlineKeyboardButton("⭐ Сохранить промпт", callback_data=f"history:save:{int(raw_index)}")],
             [InlineKeyboardButton("🔁 Повторить генерацию", callback_data=f"history:repeat:{int(raw_index)}")],
             [InlineKeyboardButton("🗑 Удалить из истории", callback_data=f"history:delete:{int(raw_index)}")],
             [InlineKeyboardButton("⬅️ К моим генерациям", callback_data="history:back")],
         ]),
+    )
+    return
+
+  if data.startswith("history:save:"):
+    raw_index = data.rsplit(":", 1)[1]
+    entries = user.get("image_history", [])
+    save_index = len(entries) - 1 if raw_index == "last" else (int(raw_index) if raw_index.isdigit() else -1)
+    if save_index < 0 or save_index >= len(entries):
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text="Генерация больше не найдена.",
+      )
+      return
+    prompt = str(entries[save_index].get("prompt") or "").strip()
+    if not prompt:
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text="У этой генерации не сохранился промпт.",
+      )
+      return
+    favorites = user.setdefault("favorite_prompts", [])
+    if any(str(item.get("prompt", "")) == prompt for item in favorites):
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text="Этот промпт уже есть в избранном ⭐",
+      )
+      return
+    if len(favorites) >= 20:
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text="Избранное заполнено (20/20). Удали старый промпт и попробуй снова.",
+      )
+      return
+    stamp = parse_dt(entries[save_index].get("at"))
+    title = f"Из генерации {stamp.astimezone().strftime('%d.%m.%Y')}" if stamp else f"Из генерации #{save_index + 1}"
+    favorites.append({
+        "title": title[:60],
+        "prompt": prompt[:3500],
+        "at": dt.datetime.now(dt.timezone.utc).isoformat(),
+    })
+    user["favorite_prompts"] = favorites[-20:]
+    save_state(DB)
+    await context.bot.send_message(
+        chat_id=query.message.chat_id,
+        text=f"⭐ Промпт сохранён в избранное: {title}",
     )
     return
 
@@ -1874,6 +1920,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
                   InlineKeyboardButton("👎", callback_data="history:rate:down:last"),
               ],
               [InlineKeyboardButton("📋 Показать промпт", callback_data="history:prompt:last")],
+              [InlineKeyboardButton("⭐ Сохранить промпт", callback_data="history:save:last")],
               [InlineKeyboardButton("🔁 Повторить ещё раз", callback_data="history:repeat:last")],
               [InlineKeyboardButton("⬅️ К моим генерациям", callback_data="history:back")],
           ]),
@@ -3121,6 +3168,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                   InlineKeyboardButton("👎", callback_data="history:rate:down:last"),
               ],
               [InlineKeyboardButton("📋 Показать промпт", callback_data="history:prompt:last")],
+              [InlineKeyboardButton("⭐ Сохранить промпт", callback_data="history:save:last")],
               [InlineKeyboardButton("🔁 Повторить генерацию", callback_data="history:repeat:last")],
               [InlineKeyboardButton("🗑 Удалить из истории", callback_data="history:delete:last")],
               [InlineKeyboardButton("🖼 Мои генерации", callback_data="history:back")],
