@@ -535,7 +535,6 @@ def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
       [KeyboardButton("⭐ Тарифы"), KeyboardButton("🎟 Промокод")],
       [KeyboardButton("👤 Профиль"), KeyboardButton("📋 Модели API")],
       [KeyboardButton("📄 Документы")],
-      [KeyboardButton("🎨 Возраст персонажа")],
       [KeyboardButton("🆘 Поддержка")],
   ]
   if is_admin(update):
@@ -543,13 +542,17 @@ def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
   return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 
-def models_inline_keyboard(current_key: str) -> InlineKeyboardMarkup:
+def models_inline_keyboard(current_key: str, character_age: int | None = None) -> InlineKeyboardMarkup:
   buttons = []
   for key, (label, _) in MODELS.items():
     prefix = "✅ " if key == current_key else ""
     buttons.append([
         InlineKeyboardButton(f"{prefix}{label}", callback_data=f"set_model:{key}")
     ])
+  age_label = f"🎨 Возраст персонажа: {character_age} лет" if character_age else "🎨 Указать возраст персонажа"
+  buttons.append([
+      InlineKeyboardButton(age_label, callback_data="model:set_age")
+  ])
   return InlineKeyboardMarkup(buttons)
 
 
@@ -1054,7 +1057,7 @@ async def choose_model(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return
   user = get_user(update.effective_user.id, update.effective_user.username)
   await update.message.reply_text(
-      "🤖 Выбери модель:", reply_markup=models_inline_keyboard(user["model"])
+      "🤖 Выбери модель:", reply_markup=models_inline_keyboard(user["model"], user.get("character_age"))
   )
 
 
@@ -1192,6 +1195,18 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.edit_message_text(f"✍️ Напиши сообщение для тикета #{tid}. Для отмены — «отмена».")
     return
 
+  if data == "model:set_age":
+    user["awaiting"] = "character_age"
+    save_state(DB)
+    current_age = user.get("character_age")
+    current_text = f"Текущий возраст персонажа: {current_age} лет.\\n\\n" if current_age else ""
+    await query.edit_message_text(
+        current_text
+        + "🎨 Укажи возраст персонажа числом от 1 до 99.\\n"
+        "Для отмены напиши «отмена»."
+    )
+    return
+
   if data.startswith("set_model:"):
     model_key = data.split(":", 1)[1]
     if model_key in MODELS:
@@ -1199,7 +1214,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       save_state(DB)
       await query.edit_message_text(
           f"🤖 Модель: {MODELS[model_key][0]}",
-          reply_markup=models_inline_keyboard(model_key),
+          reply_markup=models_inline_keyboard(model_key, user.get("character_age")),
       )
     return
 
@@ -1688,7 +1703,6 @@ MENU_BUTTONS = {
     "🆘 Поддержка": show_support,
     "📋 Модели API": list_available_models,
     "📄 Документы": show_documents,
-    "🎨 Возраст персонажа": set_character_age,
     "🛠 Админ-панель": show_admin_panel,
 }
 
