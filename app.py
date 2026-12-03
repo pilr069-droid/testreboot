@@ -4148,15 +4148,15 @@ async def _admin_payments_api(request: web.Request) -> web.Response:
 
 
 _SERVER_CPU_SAMPLE = None
-_SERVER_PROCESS_CPU_SAMPLE = None
+_SERVER_CPU_WALL_SAMPLE = None
 _SERVER_STARTED_MONOTONIC = time.monotonic()
 
 
 def _read_server_resources() -> dict:
-  global _SERVER_CPU_SAMPLE, _SERVER_PROCESS_CPU_SAMPLE
+  global _SERVER_CPU_SAMPLE, _SERVER_CPU_WALL_SAMPLE
+  now = time.monotonic()
   result = {
       "cpu_percent": None,
-      "process_cpu_percent": None,
       "memory_total_mb": None,
       "memory_used_mb": None,
       "memory_percent": None,
@@ -4164,38 +4164,70 @@ def _read_server_resources() -> dict:
       "disk_total_gb": None,
       "disk_used_gb": None,
       "disk_percent": None,
-      "uptime_seconds": int(time.monotonic() - _SERVER_STARTED_MONOTONIC),
+      "uptime_seconds": int(now - _SERVER_STARTED_MONOTONIC),
       "cpu_cores": os.cpu_count() or 1,
+      "metrics_scope": "container",
   }
+  # Prefer cgroup v2 limits so values describe this Railway container, not the host.
   try:
-    with open("/proc/stat", "r", encoding="utf-8") as file:
-      cpu_line = file.readline().split()
-    values = [int(value) for value in cpu_line[1:]]
-    idle = values[3] + (values[4] if len(values) > 4 else 0)
-    total = sum(values)
-    if _SERVER_CPU_SAMPLE:
-      old_total, old_idle = _SERVER_CPU_SAMPLE
-      delta_total, delta_idle = total - old_total, idle - old_idle
-      if delta_total > 0:
-        result["cpu_percent"] = round(max(0, min(100, (delta_total - delta_idle) / delta_total * 100)), 1)
-    _SERVER_CPU_SAMPLE = (total, idle)
-  except (OSError, ValueError, IndexError):
-    pass
+    with open("/sys/fs/cgroup/cpu.max", "r", encoding="utf-8") as file:
+      quota_raw, period_raw = file.read().split()[:2]
+    quota, period = int(quota_raw), int(period_raw)
+    if quota > 0 and period > 0:
+      result["cpu_cores"] = round(quota / period, 2)
+      with open("/sys/fs/cgroup/cpu.stat", "r", encoding="utf-8") as file:
+        cpu_stats = dict(line.split() for line in file if len(line.split()) == 2)
+      usage = int(cpu_stats.get("usage_usec", "0"))
+      if _SERVER_CPU_SAMPLE is not None and _SERVER_CPU_WALL_SAMPLE is not None:
+        elapsed_us = max(1, int((now - _SERVER_CPU_WALL_SAMPLE) * 1_000_000))
+        delta_usage = max(0, usage - _SERVER_CPU_SAMPLE)
+        result["cpu_percent"] = round(max(0, min(100, delta_usage / elapsed_us / (quota / period) * 100)), 1)
+      _SERVER_CPU_SAMPLE = usage
+      _SERVER_CPU_WALL_SAMPLE = now
+  except (OSError, ValueError, IndexError, ZeroDivisionError):
+    # Fallback to host CPU load if cgroup CPU accounting is unavailable.
+    try:
+      with open("/proc/stat", "r", encoding="utf-8") as file:
+        values = [int(value) for value in file.readline().split()[1:]]
+      idle = values[3] + (values[4] if len(values) > 4 else 0)
+      total = sum(values)
+      if isinstance(_SERVER_CPU_SAMPLE, tuple):
+        old_total, old_idle = _SERVER_CPU_SAMPLE
+        delta_total, delta_idle = total - old_total, idle - old_idle
+        if delta_total > 0:
+          result["cpu_percent"] = round(max(0, min(100, (delta_total - delta_idle) / delta_total * 100)), 1)
+      _SERVER_CPU_SAMPLE = (total, idle)
+      _SERVER_CPU_WALL_SAMPLE = now
+    except (OSError, ValueError, IndexError):
+      pass
+  # Cgroup memory is more representative than host-wide /proc/meminfo.
   try:
-    meminfo = {}
-    with open("/proc/meminfo", "r", encoding="utf-8") as file:
-      for line in file:
-        key, raw = line.split(":", 1)
-        if key in {"MemTotal", "MemAvailable"}:
-          meminfo[key] = int(raw.strip().split()[0])
-    total_kb = meminfo["MemTotal"]
-    available_kb = meminfo["MemAvailable"]
-    used_kb = max(0, total_kb - available_kb)
-    result["memory_total_mb"] = round(total_kb / 1024, 1)
-    result["memory_used_mb"] = round(used_kb / 1024, 1)
-    result["memory_percent"] = round(used_kb / total_kb * 100, 1) if total_kb else None
-  except (OSError, ValueError, KeyError, IndexError):
-    pass
+    with open("/sys/fs/cgroup/memory.max", "r", encoding="utf-8") as file:
+      limit_raw = file.read().strip()
+    with open("/sys/fs/cgroup/memory.current", "r", encoding="utf-8") as file:
+      current_bytes = int(file.read().strip())
+    if limit_raw != "max":
+      limit_bytes = int(limit_raw)
+      if limit_bytes > 0:
+        result["memory_total_mb"] = round(limit_bytes / (1024 ** 2), 1)
+        result["memory_used_mb"] = round(current_bytes / (1024 ** 2), 1)
+        result["memory_percent"] = round(current_bytes / limit_bytes * 100, 1)
+  except (OSError, ValueError, ZeroDivisionError):
+    try:
+      meminfo = {}
+      with open("/proc/meminfo", "r", encoding="utf-8") as file:
+        for line in file:
+          key, raw = line.split(":", 1)
+          if key in {"MemTotal", "MemAvailable"}:
+            meminfo[key] = int(raw.strip().split()[0])
+      total_kb, available_kb = meminfo["MemTotal"], meminfo["MemAvailable"]
+      used_kb = max(0, total_kb - available_kb)
+      result["memory_total_mb"] = round(total_kb / 1024, 1)
+      result["memory_used_mb"] = round(used_kb / 1024, 1)
+      result["memory_percent"] = round(used_kb / total_kb * 100, 1) if total_kb else None
+      result["metrics_scope"] = "host_fallback"
+    except (OSError, ValueError, KeyError, IndexError):
+      pass
   try:
     with open("/proc/self/status", "r", encoding="utf-8") as file:
       for line in file:
