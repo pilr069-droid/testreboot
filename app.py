@@ -1685,10 +1685,110 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         chat_id=query.message.chat_id,
         photo=file_id,
         caption=caption[:1024],
-        reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("⬅️ К моим генерациям", callback_data="history:back")
-        ]]),
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔁 Повторить генерацию", callback_data=f"history:repeat:{int(raw_index)}")],
+            [InlineKeyboardButton("⬅️ К моим генерациям", callback_data="history:back")],
+        ]),
     )
+    return
+
+  if data.startswith("history:repeat:"):
+    raw_index = data.rsplit(":", 1)[1]
+    entries = user.get("image_history", [])
+    if not raw_index.isdigit() or int(raw_index) >= len(entries):
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text="Эта генерация больше не найдена. Открой историю заново.",
+      )
+      return
+    item = entries[int(raw_index)]
+    prompt = str(item.get("prompt") or "").strip()
+    if not prompt:
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text="У этой записи не сохранился промпт, поэтому повторить её нельзя.",
+      )
+      return
+    if not is_admin(update) and not has_active_sub(user):
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text="⛔ Подписка не активна. Выбери тариф, чтобы повторить генерацию.",
+          reply_markup=plans_inline_keyboard(user),
+      )
+      return
+    allowed, retry_after = allow_ai_request(query.from_user.id, is_admin(update))
+    if not allowed:
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text=f"⏳ Слишком много запросов. Попробуй снова через {retry_after} сек.",
+      )
+      return
+    if not OPENROUTER_API_KEY or not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text="⚠️ Повторная генерация временно недоступна: проверь настройки API.",
+      )
+      return
+    status = await context.bot.send_message(
+        chat_id=query.message.chat_id,
+        text="🔁 Повторяю генерацию по сохранённому промпту…",
+    )
+    try:
+      repeat_age = item.get("character_age")
+      repeat_prompt = prompt
+      if isinstance(repeat_age, int) and 1 <= repeat_age <= 99:
+        if repeat_age < 18:
+          age_context = (
+              f"Fictional character age: {repeat_age}. This must be a strictly "
+              "non-sexual, fully clothed depiction of a minor, with an "
+              "age-appropriate outfit and pose."
+          )
+        else:
+          age_context = (
+              f"Depict a fictional adult character, age {repeat_age}. "
+              "Keep the depiction non-explicit."
+          )
+        repeat_prompt = f"{age_context}\n\nUser's image description: {prompt}"
+      prepared_ok, prepared_prompt, block_reason = await _prepare_flux_prompt_openrouter(
+          get_http_client(context), repeat_prompt
+      )
+      if not prepared_ok:
+        await status.edit_text(
+            "⛔ Повторная генерация остановлена фильтром безопасности.\n\n"
+            f"{block_reason or 'Измени исходное описание и попробуй снова.'}"
+        )
+        return
+      generated = await _call_cloudflare_flux(get_http_client(context), prepared_prompt)
+      image_file = io.BytesIO(generated)
+      image_file.name = "neurokhram_repeat.png"
+      sent = await context.bot.send_photo(
+          chat_id=query.message.chat_id,
+          photo=image_file,
+          reply_markup=InlineKeyboardMarkup([
+              [InlineKeyboardButton("🔁 Повторить ещё раз", callback_data=f"history:repeat:{int(raw_index)}")],
+              [InlineKeyboardButton("⬅️ К моим генерациям", callback_data="history:back")],
+          ]),
+      )
+      if sent.photo:
+        user["requests_count"] = int(user.get("requests_count", 0)) + 1
+        user["image_generations"] = int(user.get("image_generations", 0)) + 1
+        sync_achievements(user)
+        history = user.setdefault("image_history", [])
+        history.append({
+            "file_id": sent.photo[-1].file_id,
+            "prompt": prompt[:900],
+            "model": item.get("model", "FLUX.1 Schnell · Cloudflare"),
+            "character_age": repeat_age,
+            "at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        })
+        user["image_history"] = history[-20:]
+        save_state(DB)
+      await status.delete()
+    except Exception as exc:
+      print("Ошибка повторной генерации:", type(exc).__name__, exc)
+      await status.edit_text(
+          "⚠️ Не удалось повторить генерацию. Попробуй ещё раз позже."
+      )
     return
 
   if data == "history:back":
@@ -2904,7 +3004,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for img_bytes in images:
       bio = io.BytesIO(img_bytes)
       bio.name = "neurokhram_flux.png"
-      sent_photo = await update.message.reply_photo(photo=bio)
+      sent_photo = await update.message.reply_photo(
+          photo=bio,
+          reply_markup=InlineKeyboardMarkup([
+              [InlineKeyboardButton("🔁 Повторить генерацию", callback_data=f"history:repeat:{len(user.get('image_history', []))}")],
+              [InlineKeyboardButton("🖼 Мои генерации", callback_data="history:back")],
+          ]),
+      )
       if sent_photo.photo:
         user["image_generations"] = int(user.get("image_generations", 0)) + 1
         sync_achievements(user)
@@ -2913,6 +3019,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "file_id": sent_photo.photo[-1].file_id,
             "prompt": user_text[:900],
             "model": model_label,
+            "character_age": character_age if model_id == "cloudflare-flux-1-schnell" else None,
             "at": dt.datetime.now(dt.timezone.utc).isoformat(),
         })
         user["image_history"] = image_entries[-20:]
