@@ -141,6 +141,8 @@ PLANS = {
     "plan_3d": {"title": "Подписка на 3 дня", "days": 3, "stars": 11},
     "plan_7d": {"title": "Подписка на 7 дней", "days": 7, "stars": 17},
     "plan_30d": {"title": "Подписка на 30 дней", "days": 30, "stars": 55},
+    "plan_90d": {"title": "Подписка на 90 дней", "days": 90, "stars": 149},
+    "plan_lifetime": {"title": "Подписка навсегда", "days": None, "stars": 1000},
 }
 
 DEFAULT_PROMOS = {
@@ -439,6 +441,8 @@ def parse_dt(iso_str: str | None) -> dt.datetime | None:
 
 
 def has_active_sub(user: dict) -> bool:
+  if user.get("lifetime_access"):
+    return True
   until = parse_dt(user.get("sub_until"))
   return until is not None and until > dt.datetime.now(dt.timezone.utc)
 
@@ -454,6 +458,8 @@ def grant_days(user: dict, days: int) -> dt.datetime:
 
 
 def format_sub_status(user: dict) -> str:
+  if user.get("lifetime_access"):
+    return "Навсегда ♾️"
   until = parse_dt(user.get("sub_until"))
   now = dt.datetime.now(dt.timezone.utc)
   if until and until > now:
@@ -496,6 +502,8 @@ def plans_inline_keyboard(user: dict | None = None) -> InlineKeyboardMarkup:
       [InlineKeyboardButton("⚡ 3 дня — 11 ⭐", callback_data="buy:plan_3d")],
       [InlineKeyboardButton("🔥 7 дней — 17 ⭐", callback_data="buy:plan_7d")],
       [InlineKeyboardButton("👑 30 дней — 55 ⭐", callback_data="buy:plan_30d")],
+      [InlineKeyboardButton("💎 90 дней — 149 ⭐", callback_data="buy:plan_90d")],
+      [InlineKeyboardButton("♾️ Навсегда — 1000 ⭐", callback_data="buy:plan_lifetime")],
   ])
   return InlineKeyboardMarkup(buttons)
 
@@ -631,7 +639,9 @@ def profile_text(user: dict, telegram_user) -> str:
   model_label = MODELS.get(user.get("model", DEFAULT_MODEL), MODELS[DEFAULT_MODEL])[0]
   until = parse_dt(user.get("sub_until"))
   now = dt.datetime.now(dt.timezone.utc)
-  if until and until > now:
+  if user.get("lifetime_access"):
+    subscription_details = "💎 Подписка: бессрочная ♾️"
+  elif until and until > now:
     remaining = until - now
     total_hours = max(1, int(remaining.total_seconds() // 3600))
     remaining_text = f"{total_hours // 24} дн. {total_hours % 24} ч."
@@ -730,7 +740,9 @@ async def show_plans(update: Update, context: ContextTypes.DEFAULT_TYPE):
       f"Статус: {format_sub_status(user)}\n\n"
       "• 3 дня — 11 ⭐\n"
       "• 7 дней — 17 ⭐\n"
-      "• 30 дней — 55 ⭐\n\n"
+      "• 30 дней — 55 ⭐\n"
+      "• 90 дней — 149 ⭐\n"
+      "• Навсегда — 1000 ⭐\n\n"
       "Выбери тариф кнопкой ниже:"
   )
   await update.message.reply_text(text, reply_markup=plans_inline_keyboard(user))
@@ -746,8 +758,9 @@ async def send_plan_invoice(
       chat_id=update.effective_chat.id,
       title=plan["title"],
       description=(
-          f"Доступ к моделям Gemini и генерации изображений на {plan['days']}"
-          " дн."
+          "Бессрочный доступ к моделям Gemini и генерации изображений."
+          if plan["days"] is None
+          else f"Доступ к моделям Gemini и генерации изображений на {plan['days']} дн."
       ),
       payload=f"sub:{plan_key}",
       provider_token="",
@@ -768,7 +781,12 @@ async def precheckout_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     return
   if query.invoice_payload.startswith("sub:"):
     plan_key = query.invoice_payload.split(":", 1)[1]
-    if plan_key in PLANS:
+    plan = PLANS.get(plan_key)
+    if (
+        plan
+        and query.currency == "XTR"
+        and query.total_amount == plan["stars"]
+    ):
       await query.answer(ok=True)
       return
   await query.answer(ok=False, error_message="Некорректный платёж.")
@@ -782,16 +800,37 @@ async def successful_payment_handler(
     return
   plan_key = sp.invoice_payload.split(":", 1)[1]
   plan = PLANS.get(plan_key)
-  if not plan:
+  if not plan or sp.currency != "XTR" or sp.total_amount != plan["stars"]:
     return
+
+  # Защита от повторной обработки одного и того же успешного платежа.
+  charge_id = getattr(sp, "telegram_payment_charge_id", None)
+  processed = DB.setdefault("processed_payment_ids", [])
+  if charge_id and charge_id in processed:
+    await update.message.reply_text(
+        "✅ Этот платёж уже был обработан. Подписка повторно не начислялась.",
+        reply_markup=main_keyboard(update),
+    )
+    return
+
   user = get_user(update.effective_user.id, update.effective_user.username)
-  new_until = grant_days(user, plan["days"])
+  if plan["days"] is None:
+    user["lifetime_access"] = True
+    user["sub_until"] = None
+    access_message = "Начислен бессрочный доступ ♾️"
+  else:
+    new_until = grant_days(user, plan["days"])
+    access_message = (
+        f"Начислено: +{plan['days']} дн. ({sp.total_amount} ⭐)\n"
+        f"Подписка до: {new_until.strftime('%d.%m.%Y %H:%M UTC')}"
+    )
+  if charge_id:
+    processed.append(charge_id)
+    del processed[:-5000]
   DB["total_stars"] = int(DB.get("total_stars", 0)) + int(sp.total_amount)
   save_state(DB)
   await update.message.reply_text(
-      f"🎉 Оплата прошла!\n\n"
-      f"Начислено: +{plan['days']} дн. ({sp.total_amount} ⭐)\n"
-      f"Подписка до: {new_until.strftime('%d.%m.%Y %H:%M UTC')}",
+      f"🎉 Оплата прошла!\n\n{access_message}",
       reply_markup=main_keyboard(update),
   )
 
