@@ -511,73 +511,115 @@ def plans_inline_keyboard(user: dict | None = None) -> InlineKeyboardMarkup:
 
 
 def create_admin_stats_image(stats: dict) -> io.BytesIO:
-  """Render a compact, readable PNG dashboard for the admin statistics."""
-  width, height = 1080, 760
+  """Создаёт PNG-панель статистики на русском языке."""
+  width, height = 1080, 790
   image = Image.new("RGB", (width, height))
   draw = ImageDraw.Draw(image)
+
+  # Глубокий сине-фиолетовый градиент.
   for y in range(height):
     ratio = y / max(1, height - 1)
-    draw.line((0, y, width, y), fill=(int(12 + 9 * ratio), int(18 + 7 * ratio), int(38 + 18 * ratio)))
+    draw.line(
+        (0, y, width, y),
+        fill=(int(10 + 12 * ratio), int(15 + 8 * ratio), int(34 + 22 * ratio)),
+    )
 
-  regular_paths = [
+  regular_candidates = [
       "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+      "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
       "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
       "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+      "/usr/share/fonts/dejavu/DejaVuSans.ttf",
   ]
-  bold_paths = [
+  bold_candidates = [
       "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+      "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
       "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
       "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+      "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
   ]
 
-  def font(paths, size):
-    for path in paths:
+  # Ищем шрифты также в нестандартных каталогах Railway.
+  for root in (Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), Path("/app")):
+    if root.exists():
+      try:
+        for path in root.rglob("*.ttf"):
+          name = path.name.lower()
+          if "dejavusans" in name and "bold" not in name:
+            regular_candidates.append(str(path))
+          elif "dejavusans-bold" in name or "notosans-bold" in name:
+            bold_candidates.append(str(path))
+      except OSError:
+        pass
+
+  def load_font(candidates, size):
+    for path in dict.fromkeys(candidates):
       try:
         return ImageFont.truetype(path, size=size)
       except OSError:
-        pass
+        continue
+    print("ПРЕДУПРЕЖДЕНИЕ: не найден TTF-шрифт с поддержкой кириллицы для статистики.")
     return ImageFont.load_default()
 
-  title_font, subtitle_font = font(bold_paths, 42), font(regular_paths, 22)
-  label_font, value_font = font(regular_paths, 20), font(bold_paths, 36)
-  small_font = font(regular_paths, 17)
+  title_font = load_font(bold_candidates, 43)
+  subtitle_font = load_font(regular_candidates, 21)
+  label_font = load_font(bold_candidates, 17)
+  value_font = load_font(bold_candidates, 39)
+  small_font = load_font(regular_candidates, 17)
 
-  draw.rounded_rectangle((48, 42, 1032, 112), radius=22, fill=(27, 38, 72))
-  draw.rounded_rectangle((48, 42, 58, 112), radius=5, fill=(128, 104, 255))
-  draw.text((82, 54), "NEUROKHRAM", font=title_font, fill=(245, 247, 255))
-  draw.text((84, 116), "ADMIN STATISTICS", font=subtitle_font, fill=(164, 176, 210))
+  # Верхняя панель и акцент.
+  draw.rounded_rectangle((42, 34, 1038, 132), radius=25, fill=(27, 35, 69), outline=(69, 78, 126), width=2)
+  draw.rounded_rectangle((42, 34, 54, 132), radius=6, fill=(143, 111, 255))
+  draw.text((78, 48), "НЕЙРОХРАМ", font=title_font, fill=(248, 249, 255))
+  draw.text((81, 101), "СТАТИСТИКА СЕРВИСА  •  ПАНЕЛЬ АДМИНИСТРАТОРА", font=subtitle_font, fill=(174, 185, 218))
 
   cards = [
-      ("USERS", stats.get("users", 0), (111, 130, 255)),
-      ("ACTIVE SUBSCRIPTIONS", stats.get("active", 0), (77, 205, 166)),
-      ("TOTAL AI REQUESTS", stats.get("requests", 0), (255, 190, 92)),
-      ("REQUESTS / 24H", stats.get("requests_24h", 0), (98, 184, 255)),
-      ("REQUESTS / 7 DAYS", stats.get("requests_7d", 0), (196, 132, 255)),
-      ("STARS EARNED", stats.get("stars", 0), (255, 215, 105)),
+      ("ПОЛЬЗОВАТЕЛИ", stats.get("users", 0), (111, 130, 255)),
+      ("АКТИВНЫЕ ПОДПИСКИ", stats.get("active", 0), (77, 205, 166)),
+      ("ВСЕГО AI-ЗАПРОСОВ", stats.get("requests", 0), (255, 190, 92)),
+      ("ЗАПРОСЫ ЗА 24 ЧАСА", stats.get("requests_24h", 0), (98, 184, 255)),
+      ("ЗАПРОСЫ ЗА 7 ДНЕЙ", stats.get("requests_7d", 0), (196, 132, 255)),
+      ("ПОЛУЧЕНО ЗВЁЗД", stats.get("stars", 0), (255, 215, 105)),
   ]
-  positions = [(48, 166), (385, 166), (722, 166), (48, 318), (385, 318), (722, 318)]
+  positions = [(42, 158), (385, 158), (728, 158), (42, 315), (385, 315), (728, 315)]
   for (label, value, accent), (x, y) in zip(cards, positions):
-    draw.rounded_rectangle((x, y, x + 310, y + 132), radius=20, fill=(29, 39, 70), outline=(55, 68, 105), width=2)
-    draw.rounded_rectangle((x + 18, y + 20, x + 25, y + 112), radius=4, fill=accent)
-    draw.text((x + 42, y + 22), label, font=label_font, fill=(172, 184, 215))
-    draw.text((x + 42, y + 59), f"{int(value):,}".replace(",", " "), font=value_font, fill=(250, 251, 255))
+    draw.rounded_rectangle(
+        (x, y, x + 310, y + 136),
+        radius=23,
+        fill=(27, 37, 69),
+        outline=(57, 69, 111),
+        width=2,
+    )
+    draw.rounded_rectangle((x + 20, y + 21, x + 27, y + 115), radius=4, fill=accent)
+    draw.text((x + 43, y + 24), label, font=label_font, fill=(174, 186, 218))
+    value_text = f"{int(value):,}".replace(",", " ")
+    value_box = draw.textbbox((0, 0), value_text, font=value_font)
+    value_width = value_box[2] - value_box[0]
+    if value_width > 245:
+      compact_font = load_font(bold_candidates, 31)
+    else:
+      compact_font = value_font
+    draw.text((x + 43, y + 66), value_text, font=compact_font, fill=(250, 251, 255))
 
-  draw.text((52, 488), "POPULAR MODELS", font=subtitle_font, fill=(229, 234, 250))
+  # Диаграмма популярных моделей.
+  draw.rounded_rectangle((42, 477, 1038, 722), radius=23, fill=(24, 33, 63), outline=(57, 69, 111), width=2)
+  draw.text((70, 496), "ПОПУЛЯРНЫЕ МОДЕЛИ", font=subtitle_font, fill=(235, 239, 253))
   top_models = stats.get("top_models", [])
   if not top_models:
-    draw.text((54, 535), "No request data yet", font=label_font, fill=(165, 177, 207))
+    draw.text((72, 554), "Пока нет данных о запросах", font=small_font, fill=(165, 177, 207))
   else:
     max_count = max(1, max(count for _, count in top_models))
     for index, (name, count) in enumerate(top_models[:4]):
-      y = 532 + index * 47
-      draw.text((54, y), str(name)[:28], font=small_font, fill=(205, 214, 237))
-      left, right = 430, 930
-      draw.rounded_rectangle((left, y + 2, right, y + 22), radius=9, fill=(43, 55, 91))
+      y = 548 + index * 42
+      model_name = str(name)[:30]
+      draw.text((72, y), model_name, font=small_font, fill=(211, 219, 240))
+      left, right = 470, 930
+      draw.rounded_rectangle((left, y + 1, right, y + 23), radius=10, fill=(43, 55, 91))
       fill_right = left + int((right - left) * count / max_count)
-      draw.rounded_rectangle((left, y + 2, max(left + 8, fill_right), y + 22), radius=9, fill=(126, 111, 255))
-      draw.text((950, y - 1), str(count), font=small_font, fill=(235, 239, 251))
+      draw.rounded_rectangle((left, y + 1, max(left + 8, fill_right), y + 23), radius=10, fill=(133, 111, 255))
+      draw.text((951, y - 1), str(count), font=small_font, fill=(241, 243, 252))
 
-  draw.text((52, 724), "NEUROKHRAM  •  ADMIN DASHBOARD", font=small_font, fill=(116, 130, 168))
+  draw.text((48, 750), "НЕЙРОХРАМ  •  ВАША AI-СТУДИЯ", font=small_font, fill=(130, 144, 181))
   output = io.BytesIO()
   output.name = "neurokhram_stats.png"
   image.save(output, format="PNG", optimize=True)
