@@ -881,36 +881,21 @@ def profile_text(user: dict, telegram_user) -> str:
 
 
 def create_profile_card_image(user: dict, telegram_user) -> io.BytesIO:
-  """Киберпанк-карточка профиля с точной сеткой, микроинтерфейсом и адаптивной типографикой."""
-  width, height = 1200, 1000
-  image = Image.new("RGB", (width, height), (7, 5, 22))
+  """Минималистичная премиальная карточка профиля в фирменной фиолетовой эстетике Нейрохрама."""
+  width, height = 1200, 900
+  image = Image.new("RGB", (width, height), (13, 9, 29))
   draw = ImageDraw.Draw(image)
 
-  # Глубокий фиолетовый градиент и тонкая техническая сетка.
+  # Чистый глубокий фиолетовый градиент без сеток и шумных HUD-элементов.
   for y in range(height):
     t = y / height
-    draw.line((0, y, width, y), fill=(int(7 + 10*t), int(5 + 4*t), int(22 + 24*t)))
-  for x in range(24, width, 32):
-    draw.line((x, 0, x, height), fill=(19, 13, 39), width=1)
-  for y in range(20, height, 32):
-    draw.line((0, y, width, y), fill=(19, 13, 39), width=1)
-  # Мягкие световые ядра, собранные из концентрических слоёв.
-  for cx, cy, max_r, color in [(1030, 110, 260, (48, 19, 92)), (130, 820, 230, (35, 15, 75))]:
-    for radius in range(max_r, 0, -12):
-      factor = radius / max_r
-      shade = tuple(int(c * (1 - factor) + 7 * factor) for c in color)
+    draw.line((0, y, width, y), fill=(int(13 + 8*t), int(9 + 4*t), int(29 + 19*t)))
+  # Мягкие большие свечения на фоне.
+  for cx, cy, max_r, color in [(1030, 110, 340, (49, 25, 88)), (130, 800, 280, (38, 20, 72))]:
+    for radius in range(max_r, 0, -16):
+      k = radius / max_r
+      shade = tuple(int(c * (1-k) + b*k) for c, b in zip(color, (13, 9, 29)))
       draw.ellipse((cx-radius, cy-radius, cx+radius, cy+radius), fill=shade)
-  # Микро-точки и короткие HUD-маркеры.
-  for i in range(145):
-    x = (i * 197 + 61) % width
-    y = (i * 113 + 29) % height
-    r = 1 if i % 4 else 2
-    draw.ellipse((x-r, y-r, x+r, y+r), fill=(75 + i % 45, 43 + i % 35, 130 + i % 90))
-  for x, y in [(22, 22), (1178, 22), (22, 978), (1178, 978)]:
-    sx = 1 if x < width//2 else -1
-    sy = 1 if y < height//2 else -1
-    draw.line((x, y, x + 34*sx, y), fill=(163, 104, 255), width=3)
-    draw.line((x, y, x, y + 34*sy), fill=(163, 104, 255), width=3)
 
   font_dir = BASE_DIR / "fonts"
   regular_data = base64.b64decode((font_dir / "DejaVuSans.ttf.b64").read_text(encoding="ascii"))
@@ -924,110 +909,87 @@ def create_profile_card_image(user: dict, telegram_user) -> io.BytesIO:
       current -= 1
       result = font(data, current)
     return result
-  def tracked(x, y, text, fnt, fill, spacing=2):
-    for char in str(text):
-      draw.text((x, y), char, font=fnt, fill=fill)
-      x += draw.textlength(char, font=fnt) + spacing
-  def panel(box, fill=(17, 12, 38), outline=(79, 53, 132), radius=20, line=1):
+  def panel(box, fill=(27, 19, 49), outline=(79, 57, 112), radius=30, line=2):
     draw.rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=line)
-    x1, y1, x2, y2 = box
-    # Маленькие угловые срезы — интерфейсный HUD-стиль.
-    accent = (158, 103, 255)
-    draw.line((x1+18, y1, x1+52, y1), fill=accent, width=2)
-    draw.line((x2-52, y2, x2-18, y2), fill=accent, width=2)
 
-  regular = font(regular_data, 18)
-  micro = font(regular_data, 12)
-  tiny_bold = font(bold_data, 13)
   title_font = font(bold_data, 48)
-  subtitle_font = font(regular_data, 16)
-  value_font = font(bold_data, 36)
-  label_font = font(bold_data, 15)
-  body_font = font(regular_data, 16)
+  subtitle_font = font(regular_data, 18)
+  label_font = font(bold_data, 16)
+  value_font = font(bold_data, 34)
+  body_font = font(regular_data, 17)
+  small_font = font(regular_data, 14)
 
-  # Шапка: бренд, координаты интерфейса и эмблема.
-  panel((34, 30, 1166, 205), fill=(15, 9, 35), outline=(103, 68, 166), radius=26, line=2)
-  tracked(68, 53, "NEUROKH R A M  /  USER TERMINAL", tiny_bold, (170, 128, 238), 1)
-  draw.text((66, 83), "НЕЙРОХРАМ", font=title_font, fill=(250, 245, 255), stroke_width=1, stroke_fill=(91, 52, 151))
-  draw.text((70, 145), "ПЕРСОНАЛЬНЫЙ НЕЙРОИНТЕРФЕЙС  •  ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ", font=subtitle_font, fill=(181, 160, 218))
+  # Главная шапка — крупная типографика и лаконичная эмблема.
+  panel((38, 34, 1162, 220), fill=(25, 17, 47), outline=(91, 67, 133), radius=38, line=2)
+  draw.text((78, 62), "НЕЙРОХРАМ", font=title_font, fill=(250, 246, 255))
+  draw.text((82, 124), "ТВОЁ ПРОСТРАНСТВО ИСКУССТВЕННОГО ИНТЕЛЛЕКТА", font=subtitle_font, fill=(190, 174, 218))
   username = f"@{telegram_user.username}" if telegram_user.username else "Пользователь Telegram"
-  draw.text((70, 174), username[:34], font=body_font, fill=(236, 222, 255))
-  draw.text((430, 179), f"UID // {telegram_user.id}", font=micro, fill=(128, 111, 164))
+  draw.text((82, 169), username[:34], font=body_font, fill=(239, 228, 255))
+  draw.text((420, 176), f"ID  {telegram_user.id}", font=small_font, fill=(145, 128, 174))
 
-  # Эмблема — кристалл в кольцах и орбитальных метках.
-  cx, cy = 1030, 117
-  for r, color, w in [(77, (81, 49, 135), 2), (61, (133, 87, 205), 2), (45, (190, 151, 255), 1)]:
-    draw.ellipse((cx-r, cy-r, cx+r, cy+r), outline=color, width=w)
-  draw.arc((cx-88, cy-88, cx+88, cy+88), 205, 325, fill=(205, 163, 255), width=3)
-  crystal = [(cx, cy-42), (cx+34, cy-10), (cx+22, cy+35), (cx, cy+51), (cx-22, cy+35), (cx-34, cy-10)]
-  draw.polygon(crystal, fill=(74, 39, 130), outline=(218, 191, 255))
-  draw.line((cx, cy-42, cx, cy+51), fill=(234, 215, 255), width=2)
-  draw.line((cx-34, cy-10, cx+34, cy-10), fill=(176, 137, 239), width=2)
-  for angle in range(0, 360, 45):
-    import math
-    px = cx + int(91 * math.cos(math.radians(angle)))
-    py = cy + int(91 * math.sin(math.radians(angle)))
-    draw.ellipse((px-3, py-3, px+3, py+3), fill=(202, 158, 255))
-  tracked(950, 188, "CORE ONLINE", micro, (143, 226, 190), 1)
+  # Простая эмблема-робот: мягкие формы и фиолетовое свечение, без мелкой техно-графики.
+  cx, cy = 1010, 127
+  draw.ellipse((cx-72, cy-72, cx+72, cy+72), fill=(46, 29, 79), outline=(132, 98, 183), width=3)
+  draw.rounded_rectangle((cx-43, cy-35, cx+43, cy+38), radius=23, fill=(119, 82, 174), outline=(216, 195, 245), width=3)
+  draw.rounded_rectangle((cx-27, cy-16, cx-8, cy+3), radius=8, fill=(246, 238, 255))
+  draw.rounded_rectangle((cx+8, cy-16, cx+27, cy+3), radius=8, fill=(246, 238, 255))
+  draw.arc((cx-17, cy+3, cx+17, cy+24), 10, 170, fill=(246, 238, 255), width=3)
+  draw.line((cx, cy-49, cx, cy-35), fill=(216, 195, 245), width=4)
+  draw.ellipse((cx-5, cy-58, cx+5, cy-48), fill=(216, 195, 245))
 
-  # Панель статуса доступа.
+  # Статус подписки.
   now = dt.datetime.now(dt.timezone.utc)
   until = parse_dt(user.get("sub_until"))
   if user.get("lifetime_access"):
-    status, detail, status_color = "LIFETIME ACCESS", "Бессрочный доступ активен", (197, 163, 255)
+    status, detail = "Бессрочный доступ", "Подписка действует без ограничения по времени"
+    status_color = (207, 177, 255)
   elif until and until > now:
     hours = max(0, int((until-now).total_seconds() // 3600))
-    status = f"ACCESS ACTIVE  //  {hours // 24}D {hours % 24}H"
+    status = f"Подписка активна · {hours // 24} дн. {hours % 24} ч."
     detail = "Действует до " + until.strftime("%d.%m.%Y %H:%M UTC")
-    status_color = (129, 231, 190)
+    status_color = (143, 226, 192)
   else:
-    status, detail, status_color = "ACCESS NOT ACTIVE", "Выбери тариф, чтобы открыть полный доступ", (255, 183, 142)
-  panel((34, 225, 1166, 342), fill=(24, 14, 53), outline=(115, 77, 183), radius=22, line=2)
-  draw.rounded_rectangle((58, 250, 64, 316), radius=3, fill=status_color)
-  tracked(86, 247, "SUBSCRIPTION STATUS", tiny_bold, (161, 139, 199), 1)
-  draw.text((86, 273), status, font=fit(status, bold_data, 27, 700, 18), fill=status_color)
-  draw.text((86, 310), detail, font=fit(detail, regular_data, 15, 730, 12), fill=(190, 174, 220))
-  panel((930, 257, 1138, 315), fill=(17, 11, 40), outline=(76, 52, 121), radius=14)
-  tracked(951, 267, "SECURE NODE", micro, (155, 132, 192), 1)
-  draw.ellipse((951, 290, 960, 299), fill=status_color)
-  draw.text((970, 286), "CONNECTED", font=tiny_bold, fill=(222, 211, 241))
+    status, detail = "Подписка не активна", "Выбери тариф, чтобы открыть полный доступ"
+    status_color = (255, 190, 153)
+  panel((38, 244, 1162, 360), fill=(31, 22, 57), outline=(101, 75, 145), radius=34, line=2)
+  draw.rounded_rectangle((66, 270, 73, 334), radius=4, fill=status_color)
+  draw.text((96, 263), "СТАТУС ПОДПИСКИ", font=label_font, fill=(174, 157, 205))
+  draw.text((96, 291), status, font=fit(status, bold_data, 28, 710, 18), fill=status_color)
+  draw.text((96, 328), detail, font=fit(detail, regular_data, 15, 720, 12), fill=(193, 180, 218))
+  draw.ellipse((1052, 286, 1070, 304), fill=status_color)
+  draw.text((1080, 284), "OK", font=label_font, fill=(221, 211, 239))
 
-  # Информация собирается до отрисовки — ширины и координаты фиксированы.
+  # Данные профиля в ровной сетке 2 × 3.
   created = parse_dt(user.get("created_at"))
-  created_text = created.strftime("%d.%m.%Y") if created else "НЕТ ДАННЫХ"
+  created_text = created.strftime("%d.%m.%Y") if created else "Нет данных"
   model_label = str(MODELS.get(user.get("model", DEFAULT_MODEL), MODELS[DEFAULT_MODEL])[0])
-  ticket_items = [ticket for ticket in DB.get("tickets", {}).values()
-                  if str(ticket.get("user_id")) == str(telegram_user.id)]
+  ticket_items = [
+      ticket for ticket in DB.get("tickets", {}).values()
+      if str(ticket.get("user_id")) == str(telegram_user.id)
+  ]
   open_tickets = sum(1 for ticket in ticket_items if ticket.get("status") == "open")
   context_count = len(user.get("history", []))
   stats = [
-      ("01  /  ACTIVITY", "ВСЕГО ЗАПРОСОВ", f"{int(user.get('requests_count', 0)):,}".replace(",", " "), "Количество обращений к ИИ", (183, 139, 255), "ACTIVITY INDEX"),
-      ("02  /  ECONOMY", "ПОТРАЧЕНО STARS", f"{int(user.get('stars_spent', 0)):,}".replace(",", " "), "Покупки подписок в Telegram", (255, 207, 123), "TELEGRAM PAYMENTS"),
-      ("03  /  ENGINE", "АКТИВНАЯ МОДЕЛЬ", model_label, "Нейросеть для новых запросов", (148, 183, 255), "MODEL CONFIGURATION"),
-      ("04  /  TIMELINE", "ДАТА РЕГИСТРАЦИИ", created_text, "Первое появление в Нейрохраме", (198, 151, 255), "ACCOUNT TIMELINE"),
-      ("05  /  MEMORY", "ПАМЯТЬ ДИАЛОГА", f"{context_count} / {MAX_HISTORY}", "Сообщений в текущем контексте", (113, 220, 204), "CONTEXT BUFFER"),
-      ("06  /  SUPPORT", "ОБРАЩЕНИЯ В ПОДДЕРЖКУ", f"{len(ticket_items)} всего  •  {open_tickets} открыто", "Количество созданных тикетов", (255, 151, 190), "SUPPORT CHANNEL"),
+      ("ЗАПРОСЫ", f"{int(user.get('requests_count', 0)):,}".replace(",", " "), "Всего обращений к ИИ", (190, 153, 255)),
+      ("ПОТРАЧЕНО STARS", f"{int(user.get('stars_spent', 0)):,}".replace(",", " "), "Покупки подписок", (255, 211, 139)),
+      ("ВЫБРАННАЯ МОДЕЛЬ", model_label, "Активная нейросеть", (167, 190, 255)),
+      ("ДАТА РЕГИСТРАЦИИ", created_text, "Первый вход в Нейрохрам", (205, 171, 255)),
+      ("ПАМЯТЬ ДИАЛОГА", f"{context_count} / {MAX_HISTORY}", "Сообщений в текущем контексте", (133, 220, 207)),
+      ("ПОДДЕРЖКА", f"{len(ticket_items)} всего · {open_tickets} открыто", "Твои обращения в поддержку", (244, 163, 197)),
   ]
-  # Две широкие колонки вместо тесной сетки из трёх: длинные названия моделей не ломают макет.
-  card_w, card_h = 548, 174
-  positions = [(34, 365), (618, 365), (34, 557), (618, 557), (34, 749), (618, 749)]
-  for (code, label, value, hint, accent, footer), (x, y) in zip(stats, positions):
-    panel((x, y, x+card_w, y+card_h), fill=(14, 10, 34), outline=(76, 53, 122), radius=20, line=2)
-    draw.rounded_rectangle((x+22, y+22, x+27, y+148), radius=2, fill=accent)
-    tracked(x+45, y+19, code, micro, accent, 1)
-    draw.text((x+45, y+47), label, font=fit(label, bold_data, 15, card_w-90, 12), fill=(166, 149, 201))
-    fitted = fit(value, bold_data, 31, card_w-92, 15)
-    draw.text((x+45, y+77), value, font=fitted, fill=(249, 245, 255))
-    draw.text((x+45, y+126), hint, font=fit(hint, regular_data, 14, card_w-90, 11), fill=(148, 132, 178))
-    tracked(x+card_w-175, y+151, footer, micro, (102, 83, 139), 0)
+  card_w, card_h = 548, 148
+  positions = [(38, 390), (614, 390), (38, 554), (614, 554), (38, 718), (614, 718)]
+  for (label, value, hint, accent), (x, y) in zip(stats, positions):
+    panel((x, y, x+card_w, y+card_h), fill=(25, 18, 46), outline=(75, 57, 108), radius=30, line=2)
+    draw.rounded_rectangle((x+24, y+27, x+30, y+121), radius=3, fill=accent)
+    draw.text((x+52, y+20), label, font=label_font, fill=(171, 155, 201))
+    fitted = fit(value, bold_data, 32, card_w-104, 15)
+    draw.text((x+52, y+52), value, font=fitted, fill=(250, 247, 255))
+    draw.text((x+52, y+108), hint, font=fit(hint, regular_data, 14, card_w-104, 11), fill=(151, 137, 178))
 
-  # Нижняя строка с техническими метками и шкалой интерфейса.
-  draw.line((52, 944, 1148, 944), fill=(74, 48, 115), width=2)
-  tracked(58, 958, "YOUR AI  /  YOUR SPACE  /  YOUR NEUROKHRAM", micro, (164, 139, 209), 1)
-  tracked(932, 958, "PROFILE  //  02", micro, (116, 96, 158), 1)
-  for i in range(12):
-    x = 1060 + i*7
-    draw.line((x, 932, x, 938 if i % 3 else 926), fill=(129, 87, 190), width=2)
+  # Спокойный футер без декоративного перегруза.
+  draw.line((68, 884, 1132, 884), fill=(70, 52, 101), width=2)
+  draw.text((70, 889), "НЕЙРОХРАМ  ·  ТВОЙ ИИ. ТВОИ ВОЗМОЖНОСТИ.", font=small_font, fill=(169, 148, 207))
 
   output = io.BytesIO()
   output.name = "neurokhram_profile.png"
