@@ -5,6 +5,7 @@ from collections import deque
 import io
 import json
 import os
+import sys
 import hmac
 from pathlib import Path
 import threading
