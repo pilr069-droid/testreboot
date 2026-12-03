@@ -1715,7 +1715,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       else:
         exact = [
             (uid, info) for uid, info in users.items()
-            if str(info.get("username", "")).lower() == needle
+            if needle and str(info.get("username", "")).lower() == needle
         ]
         matches = exact or [
             (uid, info) for uid, info in users.items()
