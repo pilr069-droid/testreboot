@@ -50,6 +50,19 @@ else:
   # Local fallback; configure a persistent volume on the hosting platform.
   STATE_PATH = BASE_DIR / "bot_state.json"
 
+# Safely migrate the existing state file when switching to a mounted volume.
+# Never overwrite an existing destination; preserve encrypted bytes unchanged.
+_LEGACY_STATE_PATH = BASE_DIR / "bot_state.json"
+if STATE_PATH.resolve() != _LEGACY_STATE_PATH.resolve():
+  if not STATE_PATH.exists() and _LEGACY_STATE_PATH.exists():
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    _migration_tmp = STATE_PATH.with_name(STATE_PATH.name + ".migration.tmp")
+    _migration_tmp.write_bytes(_LEGACY_STATE_PATH.read_bytes())
+    _migration_tmp.replace(STATE_PATH)
+    print(f"Файл состояния перенесён на постоянный путь: {STATE_PATH}")
+  elif STATE_PATH.exists():
+    print("Файл состояния на целевом пути уже существует; миграция пропущена.")
+
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
