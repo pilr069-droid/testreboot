@@ -67,6 +67,8 @@ if STATE_PATH.resolve() != _LEGACY_STATE_PATH.resolve():
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
+CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
 ADMIN_USERNAME = (
     os.getenv("ADMIN_USERNAME", "kmmbog").lstrip("@").strip().lower()
 )
@@ -83,8 +85,7 @@ MODELS = {
     "flash": ("Flash Lite 3.1", "gemini-3.1-flash-lite"),
     "gemini_3_8": ("Gemini 3.8 Flash", "gemini-3.8-flash"),
     "flash_3_5": ("Gemini 3.5 Flash", "gemini-3.5-flash"),
-    "nano_banana": ("Nano Banana 2.1", "gemini-nano-banana-2.1"),
-    "nano_banana_pro": ("Nano Banana Pro", "nano-banana-pro-preview"),
+    "flux_schnell": ("FLUX.1 Schnell · Cloudflare", "cloudflare-flux-1-schnell"),
 }
 
 DEFAULT_MODEL = "flash"
@@ -1500,6 +1501,38 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       )
 
 
+async def _call_cloudflare_flux(
+    client: httpx.AsyncClient, prompt: str
+) -> bytes:
+  if not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
+    raise RuntimeError(
+        "Не настроены CLOUDFLARE_ACCOUNT_ID и CLOUDFLARE_API_TOKEN в Railway."
+    )
+  model_id = "@cf/black-forest-labs/flux-1-schnell"
+  url = (
+      "https://api.cloudflare.com/client/v4/accounts/"
+      f"{CLOUDFLARE_ACCOUNT_ID}/ai/run/{model_id}"
+  )
+  response = await client.post(
+      url,
+      headers={"Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}"},
+      json={"prompt": prompt[:2048], "steps": 4},
+      timeout=180.0,
+  )
+  response.raise_for_status()
+  content_type = response.headers.get("content-type", "").lower()
+  if content_type.startswith("image/"):
+    return response.content
+  try:
+    payload = response.json()
+    image_b64 = payload.get("result", {}).get("image")
+    if image_b64:
+      return base64.b64decode(image_b64)
+  except (ValueError, TypeError, AttributeError):
+    pass
+  raise RuntimeError("Cloudflare API вернул ответ без изображения.")
+
+
 async def _call_gemini_once(
     client: httpx.AsyncClient, model_id: str, payload: dict
 ) -> dict:
@@ -1884,7 +1917,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
   user["requests_count"] = int(user.get("requests_count", 0)) + 1
   save_state(DB)
 
-  action = "upload_photo" if "nano" in model_id else "typing"
+  action = "upload_photo" if model_id == "cloudflare-flux-1-schnell" else "typing"
   try:
     await context.bot.send_chat_action(
         chat_id=update.effective_chat.id, action=action
@@ -1893,9 +1926,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     pass
 
   try:
-    answer_text, images, used_fallback = await ask_gemini(
-        client, model_id, user["history"]
-    )
+    if model_id == "cloudflare-flux-1-schnell":
+      generated_image = await _call_cloudflare_flux(client, user_text)
+      answer_text, images, used_fallback = "🎨 Готово! Изображение создано с помощью FLUX.1 Schnell.", [generated_image], None
+    else:
+      answer_text, images, used_fallback = await ask_gemini(
+          client, model_id, user["history"]
+      )
     if used_fallback:
       answer_text = (
           f"ℹ️ Сейчас отвечает другая модель:\n\n"
@@ -1925,7 +1962,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     save_state(DB)
     for img_bytes in images:
       bio = io.BytesIO(img_bytes)
-      bio.name = "nano_banana.png"
+      bio.name = "neurokhram_flux.png"
       await update.message.reply_photo(photo=bio)
     if answer_text or not images:
       final_text = answer_text or "Модель не вернула текст или изображение."
