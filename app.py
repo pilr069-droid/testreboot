@@ -551,7 +551,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
       "Доступ к журналу есть только у администрации."
   )
   text += (
-      "\\n\\n📄 Документы сервиса:\\n"
+      "\n\n📄 Документы сервиса:\n"
       f"Политика конфиденциальности: {PRIVACY_POLICY_URL}\n"
       f"Пользовательское соглашение: {USER_AGREEMENT_URL}"
   )
