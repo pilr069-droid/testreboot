@@ -444,6 +444,7 @@ def get_user(user_id: int, username: str | None = None) -> dict:
   if u.get("model") not in MODELS:
     u["model"] = DEFAULT_MODEL
   u.setdefault("history", [])
+  u.setdefault("image_history", [])
   u.setdefault("sub_until", None)
   u.setdefault("awaiting", None)
   u.setdefault("requests_count", 0)
@@ -544,6 +545,7 @@ def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
   rows = [
       [KeyboardButton("🤖 Модель"), KeyboardButton("🧹 Очистить память")],
       [KeyboardButton("✨ Улучшить промпт")],
+      [KeyboardButton("🖼 Мои генерации")],
       [KeyboardButton("⭐ Тарифы"), KeyboardButton("🎟 Промокод")],
       [KeyboardButton("👤 Профиль"), KeyboardButton("📋 Модели API")],
       [KeyboardButton("🎁 Пригласить друга")],
@@ -786,6 +788,34 @@ async def prompt_enhancer_start(update: Update, context: ContextTypes.DEFAULT_TY
       "✨ Напиши идею изображения обычными словами. Я превращу её в подробный промпт, "
       "сохранив возраст, внешность, одежду и задумку.\n\n"
       "Для отмены напиши «отмена»."
+  )
+
+
+async def show_generation_history(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  entries = user.get("image_history", [])
+  if not entries:
+    await update.message.reply_text(
+        "🖼 Здесь будут храниться твои последние генерации. "
+        "Пока история пуста — создай первое изображение через FLUX.1 Schnell."
+    )
+    return
+  entries = entries[-20:]
+  buttons = []
+  for index in range(len(entries) - 1, max(-1, len(entries) - 11), -1):
+    item = entries[index]
+    stamp = parse_dt(item.get("at"))
+    date_label = stamp.astimezone().strftime("%d.%m %H:%M") if stamp else "без даты"
+    model_label = str(item.get("model", "Модель"))[:22]
+    buttons.append([InlineKeyboardButton(
+        f"🖼 {date_label} · {model_label}",
+        callback_data=f"history:view:{index}",
+    )])
+  await update.message.reply_text(
+      f"🖼 ТВОИ ГЕНЕРАЦИИ\n\n"
+      f"Сохранено изображений: {len(entries)} из 20.\n"
+      "Выбери изображение, чтобы открыть его снова.",
+      reply_markup=InlineKeyboardMarkup(buttons),
   )
 
 
@@ -1402,6 +1432,55 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     save_state(DB)
   if user.get("blocked") and not is_admin(update):
     await query.edit_message_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
+
+  if data.startswith("history:view:"):
+    raw_index = data.rsplit(":", 1)[1]
+    entries = user.get("image_history", [])
+    if not raw_index.isdigit() or int(raw_index) >= len(entries):
+      await query.edit_message_text("Эта запись уже недоступна. Открой историю генераций заново.")
+      return
+    item = entries[int(raw_index)]
+    file_id = item.get("file_id")
+    if not file_id:
+      await query.edit_message_text("Файл этой генерации больше недоступен.")
+      return
+    stamp = parse_dt(item.get("at"))
+    date_label = stamp.astimezone().strftime("%d.%m.%Y %H:%M") if stamp else "без даты"
+    caption = (
+        f"🖼 ТВОЯ ГЕНЕРАЦИЯ\n"
+        f"Модель: {item.get('model', 'неизвестно')}\n"
+        f"Дата: {date_label}\n\n"
+        f"Промпт: {item.get('prompt', 'не сохранён')}"
+    )
+    await context.bot.send_photo(
+        chat_id=query.message.chat_id,
+        photo=file_id,
+        caption=caption[:1024],
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("⬅️ К моим генерациям", callback_data="history:back")
+        ]]),
+    )
+    return
+
+  if data == "history:back":
+    entries = user.get("image_history", [])
+    if not entries:
+      await query.edit_message_text("История генераций пока пуста.")
+      return
+    buttons = []
+    for index in range(len(entries) - 1, max(-1, len(entries) - 11), -1):
+      item = entries[index]
+      stamp = parse_dt(item.get("at"))
+      date_label = stamp.astimezone().strftime("%d.%m %H:%M") if stamp else "без даты"
+      buttons.append([InlineKeyboardButton(
+          f"🖼 {date_label} · {str(item.get('model', 'Модель'))[:22]}",
+          callback_data=f"history:view:{index}",
+      )])
+    await query.edit_message_text(
+        f"🖼 ТВОИ ГЕНЕРАЦИИ\n\nСохранено изображений: {len(entries)} из 20.",
+        reply_markup=InlineKeyboardMarkup(buttons),
+    )
     return
 
   if data == "profile:refresh":
@@ -2170,6 +2249,7 @@ MENU_BUTTONS = {
     "📋 Модели API": list_available_models,
     "🎁 Пригласить друга": show_referral,
     "✨ Улучшить промпт": prompt_enhancer_start,
+    "🖼 Мои генерации": show_generation_history,
     "📄 Документы": show_documents,
     "🛠 Админ-панель": show_admin_panel,
 }
@@ -2562,7 +2642,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for img_bytes in images:
       bio = io.BytesIO(img_bytes)
       bio.name = "neurokhram_flux.png"
-      await update.message.reply_photo(photo=bio)
+      sent_photo = await update.message.reply_photo(photo=bio)
+      if sent_photo.photo:
+        image_entries = user.setdefault("image_history", [])
+        image_entries.append({
+            "file_id": sent_photo.photo[-1].file_id,
+            "prompt": user_text[:900],
+            "model": model_label,
+            "at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        })
+        user["image_history"] = image_entries[-20:]
+        save_state(DB)
     if answer_text or not images:
       final_text = answer_text or "Модель не вернула текст или изображение."
       for i in range(0, len(final_text), 4000):
