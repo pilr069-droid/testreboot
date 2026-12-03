@@ -113,6 +113,7 @@ _global_update_times: deque = deque()
 _rate_limit_lock = threading.Lock()
 BACKUP_INTERVAL_SECONDS = 24 * 60 * 60
 BACKUP_RETENTION_DAYS = 7
+TELEGRAM_BACKUP_ENABLED = os.getenv("BOT_BACKUP_TO_TELEGRAM", "").strip().lower() in ("1", "true", "yes", "on")
 
 # Ключ AES-256-GCM задаётся в Railway как BOT_STATE_ENCRYPTION_KEY:
 # Base64 от ровно 32 случайных байт. Ключ нельзя хранить в GitHub.
@@ -267,6 +268,40 @@ def _backup_loop() -> None:
   while True:
     _create_encrypted_backup()
     threading.Event().wait(BACKUP_INTERVAL_SECONDS)
+
+
+async def _telegram_backup_loop(application: Application) -> None:
+  """Send only encrypted state snapshots to the configured admin chat."""
+  while True:
+    try:
+      if (
+          _STATE_ENCRYPTION_KEY is None
+          or ADMIN_ID is None
+          or not STATE_PATH.exists()
+      ):
+        print("Telegram-бэкап пропущен: нужны ключ шифрования, ADMIN_ID и файл состояния.")
+      else:
+        raw = STATE_PATH.read_bytes()
+        if not raw.startswith(_STATE_ENCRYPTION_PREFIX):
+          print("Telegram-бэкап пропущен: файл состояния не зашифрован.")
+        elif len(raw) > 49 * 1024 * 1024:
+          print("Telegram-бэкап пропущен: файл больше лимита 49 МБ.")
+        else:
+          stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
+          backup_file = io.BytesIO(raw)
+          backup_file.name = f"neurokhram-state-{stamp}.enc"
+          await application.bot.send_document(
+              chat_id=ADMIN_ID,
+              document=backup_file,
+              caption=(
+                  "🔐 Зашифрованная резервная копия состояния Нейрохрама. "
+                  "Для восстановления потребуется текущий BOT_STATE_ENCRYPTION_KEY."
+              ),
+          )
+          print("Зашифрованная резервная копия отправлена администратору в Telegram.")
+    except Exception as exc:
+      print("Ошибка отправки Telegram-бэкапа:", type(exc).__name__)
+    await asyncio.sleep(BACKUP_INTERVAL_SECONDS)
 
 
 DB = load_state()
@@ -1628,6 +1663,15 @@ async def post_init(application: Application):
     print(f"Подключено к Telegram как @{me.username}")
   except Exception as e:
     print(f"Предупреждение при get_me: {type(e).__name__}: {e}")
+  if TELEGRAM_BACKUP_ENABLED:
+    if _STATE_ENCRYPTION_KEY is None or ADMIN_ID is None:
+      print("Telegram-бэкапы включены, но отсутствует BOT_STATE_ENCRYPTION_KEY или ADMIN_ID.")
+    else:
+      application.create_task(
+          _telegram_backup_loop(application),
+          name="telegram-encrypted-state-backups",
+      )
+      print("Автоматические зашифрованные Telegram-бэкапы включены (раз в 24 часа).")
 
 
 async def post_shutdown(application: Application):
