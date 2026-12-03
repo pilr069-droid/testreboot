@@ -447,6 +447,10 @@ def get_user(user_id: int, username: str | None = None) -> dict:
   u.setdefault("history", [])
   u.setdefault("image_history", [])
   u.setdefault("favorite_prompts", [])
+  u.setdefault("achievements_unlocked", [])
+  u.setdefault("image_generations", 0)
+  u.setdefault("daily_bonus_claims", 0)
+  u.setdefault("paid_purchases", 0)
   u.setdefault("sub_until", None)
   u.setdefault("awaiting", None)
   u.setdefault("requests_count", 0)
@@ -543,12 +547,80 @@ def admin_user_card_keyboard(target_id: str, info: dict) -> InlineKeyboardMarkup
   ])
 
 
+
+ACHIEVEMENTS = [
+    ("first_request", "Первый контакт", "Выполни первый запрос к ИИ", "requests_count", 1, "✨"),
+    ("requests_10", "Исследователь", "Выполни 10 запросов", "requests_count", 10, "🔎"),
+    ("requests_50", "Постоянный гость", "Выполни 50 запросов", "requests_count", 50, "⚡"),
+    ("requests_100", "Мастер диалога", "Выполни 100 запросов", "requests_count", 100, "🧠"),
+    ("requests_500", "Легенда Нейрохрама", "Выполни 500 запросов", "requests_count", 500, "👑"),
+    ("image_1", "Первый шедевр", "Создай первое изображение", "image_generations", 1, "🎨"),
+    ("image_10", "Художник", "Создай 10 изображений", "image_generations", 10, "🖼️"),
+    ("image_50", "Галерея мастера", "Создай 50 изображений", "image_generations", 50, "🏛️"),
+    ("referral_1", "Добро пожаловать, друг", "Получи первую успешную реферальную награду", "referrals_rewarded", 1, "🤝"),
+    ("referral_5", "Объединяешь людей", "Получи 5 реферальных наград", "referrals_rewarded", 5, "🌟"),
+    ("referral_10", "Амбассадор", "Получи 10 реферальных наград", "referrals_rewarded", 10, "🚀"),
+    ("bonus_1", "Первый подарок", "Забери ежедневный бонус", "daily_bonus_claims", 1, "🎁"),
+    ("bonus_7", "Верный друг", "Забери 7 ежедневных бонусов", "daily_bonus_claims", 7, "💜"),
+    ("bonus_30", "Постоянство", "Забери 30 ежедневных бонусов", "daily_bonus_claims", 30, "💎"),
+    ("purchase_1", "Первая поддержка", "Оплати первую подписку", "paid_purchases", 1, "⭐"),
+    ("purchase_5", "Покровитель", "Оплати 5 подписок", "paid_purchases", 5, "🏅"),
+]
+
+
+def sync_achievements(user: dict) -> list[tuple[str, str, str, int, str]]:
+  unlocked = user.setdefault("achievements_unlocked", [])
+  if not isinstance(unlocked, list):
+    unlocked = []
+    user["achievements_unlocked"] = unlocked
+  newly_unlocked = []
+  for achievement_id, title, description, field, target, emoji in ACHIEVEMENTS:
+    if int(user.get(field, 0) or 0) >= target and achievement_id not in unlocked:
+      unlocked.append(achievement_id)
+      newly_unlocked.append((achievement_id, title, description, target, emoji))
+  if newly_unlocked:
+    save_state(DB)
+  return newly_unlocked
+
+
+def achievements_text(user: dict) -> str:
+  sync_achievements(user)
+  unlocked = set(user.get("achievements_unlocked", []))
+  points = 0
+  lines = ["🏆 ДОСТИЖЕНИЯ НЕЙРОХРАМА", "━━━━━━━━━━━━━━━━━━"]
+  for achievement_id, title, description, field, target, emoji in ACHIEVEMENTS:
+    current = int(user.get(field, 0) or 0)
+    done = achievement_id in unlocked
+    if done:
+      points += 1
+    progress = min(current, target)
+    status = "✅ Получено" if done else f"🔒 {progress}/{target}"
+    lines.append(f"{emoji} {title} — {status}")
+    lines.append(f"   {description}")
+  level = 1 + points // 3
+  next_level_at = ((points // 3) + 1) * 3
+  lines.insert(2, f"Уровень: {level} · Очки достижений: {points}/{len(ACHIEVEMENTS)}")
+  lines.insert(3, f"До следующего уровня: {max(0, next_level_at - points)} достижения")
+  lines.insert(4, "")
+  return "\n".join(lines)
+
+
+async def show_achievements(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  await update.message.reply_text(
+      achievements_text(user),
+      reply_markup=InlineKeyboardMarkup([[
+          InlineKeyboardButton("🔄 Обновить достижения", callback_data="achievements:refresh")
+      ]]),
+  )
+
+
 def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
   rows = [
       [KeyboardButton("🤖 Модель"), KeyboardButton("🧹 Очистить память")],
       [KeyboardButton("✨ Улучшить промпт")],
       [KeyboardButton("🖼 Мои генерации")],
-      [KeyboardButton("⭐ Избранные промпты")],
+      [KeyboardButton("⭐ Избранные промпты"), KeyboardButton("🏆 Достижения")],
       [KeyboardButton("⭐ Тарифы"), KeyboardButton("🎟 Промокод")],
       [KeyboardButton("👤 Профиль"), KeyboardButton("📋 Модели API")],
       [KeyboardButton("🎁 Пригласить друга"), KeyboardButton("🎁 Ежедневный бонус")],
@@ -874,6 +946,8 @@ async def claim_daily_bonus(update: Update, context: ContextTypes.DEFAULT_TYPE):
       return
 
   user["last_daily_bonus_at"] = now.isoformat()
+  user["daily_bonus_claims"] = int(user.get("daily_bonus_claims", 0)) + 1
+  sync_achievements(user)
   until = grant_days(user, 1)
   save_state(DB)
   await update.message.reply_text(
@@ -1318,6 +1392,8 @@ async def successful_payment_handler(
     processed.append(charge_id)
     del processed[:-5000]
   user["stars_spent"] = int(user.get("stars_spent", 0)) + int(sp.total_amount)
+  user["paid_purchases"] = int(user.get("paid_purchases", 0)) + 1
+  sync_achievements(user)
   DB["total_stars"] = int(DB.get("total_stars", 0)) + int(sp.total_amount)
 
   # Реферальная награда начисляется только после первой успешной оплаты
@@ -1335,6 +1411,7 @@ async def successful_payment_handler(
       user["referral_rewarded"] = True
       user["referral_rewarded_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
       inviter["referrals_rewarded"] = int(inviter.get("referrals_rewarded", 0)) + 1
+      sync_achievements(inviter)
       save_state(DB)
       try:
         await context.bot.send_message(
@@ -1499,6 +1576,15 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     save_state(DB)
   if user.get("blocked") and not is_admin(update):
     await query.edit_message_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
+
+  if data == "achievements:refresh":
+    await query.edit_message_text(
+        achievements_text(user),
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("🔄 Обновить достижения", callback_data="achievements:refresh")
+        ]]),
+    )
     return
 
   if data == "favorite:add":
@@ -2372,6 +2458,7 @@ MENU_BUTTONS = {
     "✨ Улучшить промпт": prompt_enhancer_start,
     "🖼 Мои генерации": show_generation_history,
     "⭐ Избранные промпты": show_favorites,
+    "🏆 Достижения": show_achievements,
     "📄 Документы": show_documents,
     "🛠 Админ-панель": show_admin_panel,
 }
@@ -2704,6 +2791,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
   user["history"].append({"role": "user", "content": user_text})
   user["history"] = user["history"][-MAX_HISTORY:]
   user["requests_count"] = int(user.get("requests_count", 0)) + 1
+  sync_achievements(user)
   save_state(DB)
 
   action = "upload_photo" if model_id == "cloudflare-flux-1-schnell" else "typing"
@@ -2796,6 +2884,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       bio.name = "neurokhram_flux.png"
       sent_photo = await update.message.reply_photo(photo=bio)
       if sent_photo.photo:
+        user["image_generations"] = int(user.get("image_generations", 0)) + 1
+        sync_achievements(user)
         image_entries = user.setdefault("image_history", [])
         image_entries.append({
             "file_id": sent_photo.photo[-1].file_id,
@@ -3003,6 +3093,7 @@ def main():
   app.add_handler(CommandHandler("terms", show_terms))
   app.add_handler(CommandHandler("documents", show_documents))
   app.add_handler(CommandHandler("referral", show_referral))\n  app.add_handler(CommandHandler("bonus", claim_daily_bonus))
+  app.add_handler(CommandHandler("achievements", show_achievements))
   app.add_handler(CommandHandler("model", choose_model))
   app.add_handler(CommandHandler("clear", clear_history))
   app.add_handler(CommandHandler("admin", show_admin_panel))
