@@ -194,7 +194,9 @@ DB = load_state()
 if _STATE_ENCRYPTION_KEY is None:
   print("ПРЕДУПРЕЖДЕНИЕ: BOT_STATE_ENCRYPTION_KEY не задан; bot_state.json не зашифрован.")
 else:
-  print("Шифрование файла состояния AES-256-GCM включено.")
+  # Сразу мигрируем существующий открытый JSON при запуске с ключом.
+  save_state(DB)
+  print("Шифрование файла состояния AES-256-GCM включено; состояние сохранено.")
 
 
 def is_admin(update: Update) -> bool:
