@@ -3707,6 +3707,8 @@ async def _admin_appearance_api(request: web.Request) -> web.Response:
         "enabled": DB.get("dashboard_mascot_enabled", True) is True,
         "custom_image": custom_path.is_file(),
         "persistent_volume": _USING_PERSISTENT_VOLUME,
+        "rotation": int(DB.get("dashboard_mascot_rotation", 180)) % 360,
+        "theme": DB.get("dashboard_theme", "violet"),
     })
   if request.method != "POST":
     return web.json_response({"error": "method_not_allowed"}, status=405)
@@ -3719,6 +3721,17 @@ async def _admin_appearance_api(request: web.Request) -> web.Response:
     DB["dashboard_mascot_enabled"] = True
   elif enabled_value in {"false", "0", "off"}:
     DB["dashboard_mascot_enabled"] = False
+  try:
+    rotation = int(str(form.get("rotation", DB.get("dashboard_mascot_rotation", 180))))
+    if rotation not in {0, 90, 180, 270}:
+      raise ValueError
+    DB["dashboard_mascot_rotation"] = rotation
+  except (TypeError, ValueError):
+    return web.json_response({"error": "invalid_rotation"}, status=400)
+  theme = str(form.get("theme", DB.get("dashboard_theme", "violet"))).strip().lower()
+  if theme not in {"violet", "ocean", "rose", "emerald", "amber"}:
+    return web.json_response({"error": "invalid_theme"}, status=400)
+  DB["dashboard_theme"] = theme
   remove_custom = str(form.get("remove_custom", "")).strip().lower() in {"true", "1", "on"}
   upload = form.get("image")
   if remove_custom:
@@ -3762,6 +3775,8 @@ async def _admin_appearance_api(request: web.Request) -> web.Response:
       "enabled": DB.get("dashboard_mascot_enabled", True) is True,
       "custom_image": custom_path.is_file(),
       "persistent_volume": _USING_PERSISTENT_VOLUME,
+      "rotation": DB.get("dashboard_mascot_rotation", 180),
+      "theme": DB.get("dashboard_theme", "violet"),
       "message": "Настройки внешнего вида сохранены.",
   })
 
