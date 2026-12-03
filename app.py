@@ -365,9 +365,25 @@ def profile_text(user: dict, telegram_user) -> str:
 
 def profile_inline_keyboard() -> InlineKeyboardMarkup:
   return InlineKeyboardMarkup([
-      [InlineKeyboardButton("🔄 Обновить профиль", callback_data="profile:refresh")],
+      [InlineKeyboardButton("🤖 Настроить модель", callback_data="profile:model")],
       [InlineKeyboardButton("⭐ Управление подпиской", callback_data="profile:plans")],
+      [InlineKeyboardButton("🔄 Обновить профиль", callback_data="profile:refresh")],
   ])
+
+
+def profile_model_keyboard(current_key: str) -> InlineKeyboardMarkup:
+  buttons = []
+  for key, (label, _) in MODELS.items():
+    prefix = "✅ " if key == current_key else ""
+    buttons.append([
+        InlineKeyboardButton(
+            f"{prefix}{label}", callback_data=f"profile:set_model:{key}"
+        )
+    ])
+  buttons.append([
+      InlineKeyboardButton("⬅️ Назад в профиль", callback_data="profile:refresh")
+  ])
+  return InlineKeyboardMarkup(buttons)
 
 
 async def show_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -569,6 +585,30 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
   if data == "profile:refresh":
     await query.edit_message_text(
         profile_text(user, query.from_user),
+        reply_markup=profile_inline_keyboard(),
+    )
+    return
+
+  if data == "profile:model":
+    await query.edit_message_text(
+        "🤖 ВЫБОР МОДЕЛИ\n\nВыбери модель, которая будет использоваться для новых запросов:",
+        reply_markup=profile_model_keyboard(user.get("model", DEFAULT_MODEL)),
+    )
+    return
+
+  if data.startswith("profile:set_model:"):
+    model_key = data.split(":", 2)[2]
+    if model_key not in MODELS:
+      await query.edit_message_text(
+          "⚠️ Эта модель больше недоступна.",
+          reply_markup=profile_inline_keyboard(),
+      )
+      return
+    user["model"] = model_key
+    save_state(DB)
+    await query.edit_message_text(
+        f"✅ Модель изменена: {MODELS[model_key][0]}\n\n"
+        + profile_text(user, query.from_user),
         reply_markup=profile_inline_keyboard(),
     )
     return
