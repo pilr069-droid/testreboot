@@ -98,6 +98,14 @@ LANGUAGE_NAMES = {
     "ru": "Russian", "en": "English", "be": "Belarusian",
     "uk": "Ukrainian", "de": "German",
 }
+IMAGE_STYLES = {
+    "none": ("Без стиля", ""),
+    "photo": ("Фотореализм", "Photorealistic photography, natural lighting, realistic textures."),
+    "anime": ("Аниме", "Polished anime illustration, expressive clean linework, detailed cel shading."),
+    "cinema": ("Кинематографичный", "Cinematic visual composition, atmospheric lighting, film color grading."),
+    "watercolor": ("Акварель", "Traditional watercolor painting, delicate pigment washes, textured paper."),
+    "3d": ("3D-рендер", "High-quality 3D render, carefully crafted materials, soft studio lighting."),
+}
 PRIVACY_POLICY_URL = "https://telegra.ph/Politika-konfidencialnosti-servisa-Nejrohram-12-03"
 USER_AGREEMENT_URL = "https://telegra.ph/Polzovatelskoe-soglashenie-servisa-Nejrohram-12-03"
 FALLBACK_MODELS = [
@@ -438,6 +446,8 @@ def get_user(user_id: int, username: str | None = None) -> dict:
         "awaiting": None,
         "requests_count": 0,
         "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "image_style": "none",
+        "image_variants": 1,
     }
     save_state(DB)
   u = users[key]
@@ -458,6 +468,10 @@ def get_user(user_id: int, username: str | None = None) -> dict:
   u.setdefault("stars_spent", 0)
   u.setdefault("trial_used", False)
   u.setdefault("character_age", None)
+  if u.get("image_style") not in IMAGE_STYLES:
+    u["image_style"] = "none"
+  if u.get("image_variants") not in (1, 2, 3):
+    u["image_variants"] = 1
   if u.get("language") not in LANGUAGES:
     u["language"] = "ru"
   return u
@@ -641,7 +655,7 @@ async def show_achievements(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
   rows = [
       [KeyboardButton("🤖 Модель"), KeyboardButton("🧹 Очистить память")],
-      [KeyboardButton("✨ Улучшить промпт")],
+      [KeyboardButton("✨ Улучшить промпт"), KeyboardButton("🎨 Настройки генерации")],
       [KeyboardButton("🖼 Мои генерации")],
       [KeyboardButton("⭐ Избранные промпты"), KeyboardButton("🏆 Достижения")],
       [KeyboardButton("⭐ Тарифы"), KeyboardButton("🎟 Промокод")],
@@ -2083,6 +2097,45 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       )
     return
 
+  if data.startswith("image_style:"):
+    style_key = data.split(":", 1)[1]
+    if style_key not in IMAGE_STYLES:
+      await query.edit_message_text("Неизвестный стиль. Открой настройки генерации заново.")
+      return
+    user["image_style"] = style_key
+    save_state(DB)
+    style_name = IMAGE_STYLES[style_key][0]
+    await query.edit_message_text(
+        f"✅ Стиль генерации: {style_name}\nВыбор сохранён.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎨 Открыть настройки", callback_data="image_settings:open")]]),
+    )
+    return
+
+  if data.startswith("image_variants:"):
+    raw_count = data.split(":", 1)[1]
+    if raw_count not in ("1", "2", "3"):
+      await query.edit_message_text("Некорректное количество вариантов.")
+      return
+    user["image_variants"] = int(raw_count)
+    save_state(DB)
+    await query.edit_message_text(
+        f"✅ Количество вариантов: {raw_count}. Настройка сохранена.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎨 Открыть настройки", callback_data="image_settings:open")]]),
+    )
+    return
+
+  if data == "image_settings:open":
+    style_name = IMAGE_STYLES.get(user.get("image_style", "none"), IMAGE_STYLES["none"])[0]
+    variants = user.get("image_variants", 1)
+    buttons = [[InlineKeyboardButton(("✅ " if key == user.get("image_style", "none") else "") + label, callback_data=f"image_style:{key}")]
+               for key, (label, _) in IMAGE_STYLES.items()]
+    buttons.append([InlineKeyboardButton(("✅ " if variants == n else "") + f"{n} вариант(а)", callback_data=f"image_variants:{n}") for n in (1, 2, 3)])
+    await query.edit_message_text(
+        f"🎨 НАСТРОЙКИ ГЕНЕРАЦИИ\n\nСтиль: {style_name}\nВариантов: {variants}",
+        reply_markup=InlineKeyboardMarkup(buttons),
+    )
+    return
+
   if data == "model:set_age":
     user["awaiting"] = "character_age"
     save_state(DB)
@@ -2774,6 +2827,7 @@ async def ask_gemini(
 MENU_BUTTONS = {
     "🤖 Модель": choose_model,
     "🧹 Очистить память": clear_history,
+    "🎨 Настройки генерации": show_generation_settings,
     "⭐ Тарифы": show_plans,
     "🎟 Промокод": prompt_promo,
     "👤 Профиль": show_profile,
@@ -2787,6 +2841,25 @@ MENU_BUTTONS = {
     "📄 Документы": show_documents,
     "🛠 Админ-панель": show_admin_panel,
 }
+
+
+async def show_generation_settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  style_name = IMAGE_STYLES[user.get("image_style", "none")][0]
+  variants = user.get("image_variants", 1)
+  keyboard = InlineKeyboardMarkup([
+      [InlineKeyboardButton(("✅ " if key == user.get("image_style", "none") else "") + label, callback_data=f"image_style:{key}")]
+      for key, (label, _) in IMAGE_STYLES.items()
+  ] + [
+      [InlineKeyboardButton(("✅ " if variants == n else "") + f"{n} вариант" + ("а" if n == 2 else "а" if n == 3 else ""), callback_data=f"image_variants:{n}") for n in (1, 2, 3)],
+  ])
+  await update.message.reply_text(
+      "🎨 НАСТРОЙКИ ГЕНЕРАЦИИ\n\n"
+      f"Стиль: {style_name}\n"
+      f"Количество вариантов: {variants}\n\n"
+      "Настройки сохраняются для следующих генераций. Несколько вариантов требуют нескольких обращений к Cloudflare.",
+      reply_markup=keyboard,
+  )
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3144,6 +3217,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
               "Keep the depiction non-explicit."
           )
         flux_prompt = f"{age_context}\n\nUser's image description: {user_text}"
+      style_key = user.get("image_style", "none")
+      style_instruction = IMAGE_STYLES.get(style_key, IMAGE_STYLES["none"])[1]
+      if style_instruction:
+        flux_prompt = f"Requested visual style: {style_instruction}\\n\\nUser description: {flux_prompt}"
       allowed_prompt, prepared_prompt, block_reason = await _prepare_flux_prompt_openrouter(
           client, flux_prompt
       )
@@ -3157,7 +3234,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Безопасные нейтральные образы несовершеннолетних разрешены."
         )
         return
-      generated_image = await _call_cloudflare_flux(client, prepared_prompt)
+      variant_count = max(1, min(3, int(user.get("image_variants", 1))))
+      images = []
+      for _variant_index in range(variant_count):
+        images.append(await _call_cloudflare_flux(client, prepared_prompt))
       image_done = {
           "ru": "🎨 Готово! Изображение создано с помощью FLUX.1 Schnell.",
           "en": "🎨 Done! Image created with FLUX.1 Schnell.",
@@ -3232,6 +3312,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "prompt": user_text[:900],
             "model": model_label,
             "character_age": character_age if model_id == "cloudflare-flux-1-schnell" else None,
+            "style": user.get("image_style", "none") if model_id == "cloudflare-flux-1-schnell" else None,
             "at": dt.datetime.now(dt.timezone.utc).isoformat(),
         })
         user["image_history"] = image_entries[-20:]
