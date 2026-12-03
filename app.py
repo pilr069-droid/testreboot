@@ -99,8 +99,11 @@ _STATE_ENCRYPTION_KEY_RAW = os.getenv("BOT_STATE_ENCRYPTION_KEY", "").strip()
 _STATE_ENCRYPTION_KEY = None
 if _STATE_ENCRYPTION_KEY_RAW:
   try:
-    _STATE_ENCRYPTION_KEY = base64.urlsafe_b64decode(
-        _STATE_ENCRYPTION_KEY_RAW.encode("ascii")
+    _key_encoded = _STATE_ENCRYPTION_KEY_RAW.encode("ascii")
+    # Accept both padded and unpadded URL-safe Base64 values.
+    _key_encoded += b"=" * (-len(_key_encoded) % 4)
+    _STATE_ENCRYPTION_KEY = base64.b64decode(
+        _key_encoded, altchars=b"-_", validate=True
     )
     if len(_STATE_ENCRYPTION_KEY) != 32:
       raise ValueError("Ключ должен декодироваться ровно в 32 байта")
