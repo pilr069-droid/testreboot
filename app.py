@@ -550,6 +550,38 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
   await update.message.reply_text(text, reply_markup=main_keyboard(update))
 
 
+async def manual_backup(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  """Create and send a fresh encrypted state snapshot to the verified admin."""
+  if not is_admin(update):
+    await update.message.reply_text("⛔ Команда доступна только администратору.")
+    return
+  if _STATE_ENCRYPTION_KEY is None:
+    await update.message.reply_text("⚠️ Резервная копия недоступна: шифрование состояния не настроено.")
+    return
+  try:
+    save_state(DB)
+    raw = STATE_PATH.read_bytes()
+    if not raw.startswith(_STATE_ENCRYPTION_PREFIX):
+      await update.message.reply_text("⚠️ Файл состояния не зашифрован. Копия не отправлена.")
+      return
+    if len(raw) > 49 * 1024 * 1024:
+      await update.message.reply_text("⚠️ Файл слишком большой для отправки через Telegram.")
+      return
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
+    backup_file = io.BytesIO(raw)
+    backup_file.name = f"neurokhram-state-{stamp}.enc"
+    await update.message.reply_document(
+        document=backup_file,
+        caption=(
+            "🔐 Ручная зашифрованная резервная копия Нейрохрама. "
+            "Для восстановления потребуется действующий BOT_STATE_ENCRYPTION_KEY."
+        ),
+    )
+  except Exception as exc:
+    print("Ошибка ручного резервного копирования:", type(exc).__name__)
+    await update.message.reply_text("⚠️ Не удалось создать или отправить резервную копию. Подробности записаны в лог.")
+
+
 async def show_support(update: Update, context: ContextTypes.DEFAULT_TYPE):
   if is_blocked_user(update):
     await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
@@ -1733,6 +1765,7 @@ def main():
   app.add_handler(CommandHandler("model", choose_model))
   app.add_handler(CommandHandler("clear", clear_history))
   app.add_handler(CommandHandler("admin", show_admin_panel))
+  app.add_handler(CommandHandler("backup", manual_backup))
   app.add_handler(PreCheckoutQueryHandler(precheckout_handler))
   app.add_handler(
       MessageHandler(filters.SUCCESSFUL_PAYMENT, successful_payment_handler)
