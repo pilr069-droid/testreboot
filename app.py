@@ -1477,8 +1477,9 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           f"🖼 {date_label} · {str(item.get('model', 'Модель'))[:22]}",
           callback_data=f"history:view:{index}",
       )])
-    await query.edit_message_text(
-        f"🖼 ТВОИ ГЕНЕРАЦИИ\n\nСохранено изображений: {len(entries)} из 20.",
+    await context.bot.send_message(
+        chat_id=query.message.chat_id,
+        text=f"🖼 ТВОИ ГЕНЕРАЦИИ\n\nСохранено изображений: {len(entries)} из 20.",
         reply_markup=InlineKeyboardMarkup(buttons),
     )
     return
