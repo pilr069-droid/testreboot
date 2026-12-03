@@ -864,8 +864,8 @@ async def claim_daily_bonus(update: Update, context: ContextTypes.DEFAULT_TYPE):
     next_claim = last_claim + dt.timedelta(hours=24)
     if now < next_claim:
       remaining = next_claim - now
-      hours = int((remaining.total_seconds() + 3599) // 3600)
-      minutes = int((remaining.total_seconds() % 3600 + 59) // 60)
+      total_minutes = int((remaining.total_seconds() + 59) // 60)
+      hours, minutes = divmod(total_minutes, 60)
       await update.message.reply_text(
           "🎁 Ты уже забрал сегодняшний бонус!\n"
           f"Следующий можно получить примерно через {hours} ч. {minutes} мин.",
