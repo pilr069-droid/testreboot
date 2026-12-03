@@ -789,7 +789,7 @@ async def show_referral(update: Update, context: ContextTypes.DEFAULT_TYPE):
   text = (
       "🎁 РЕФЕРАЛЬНАЯ ПРОГРАММА «НЕЙРОХРАМ»\n\n"
       "Приглашай друзей по своей ссылке. Когда новый пользователь впервые "
-      "оплатит подписку, ты получишь +3 дня, и ему начислится +3 дня.\n\n"
+      "оплатит подписку, каждому из вас начислится +3 дня, если у него нет бессрочного доступа.\n\n"
       f"👥 Перешли по ссылке: {len(invited)}\n"
       f"⭐ Успешных приглашений: {rewarded}\n\n"
       "Твоя персональная ссылка:\n"
@@ -2590,6 +2590,7 @@ def main():
   app.add_handler(CommandHandler("privacy", show_privacy))
   app.add_handler(CommandHandler("terms", show_terms))
   app.add_handler(CommandHandler("documents", show_documents))
+  app.add_handler(CommandHandler("referral", show_referral))
   app.add_handler(CommandHandler("model", choose_model))
   app.add_handler(CommandHandler("clear", clear_history))
   app.add_handler(CommandHandler("admin", show_admin_panel))
