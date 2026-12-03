@@ -832,6 +832,14 @@ def build_admin_stats() -> dict:
       if isinstance(info.get("image_feedback"), dict)
   )
   image_stats = DB.get("image_generation_stats", {})
+  style_counts = image_stats.get("styles", {}) if isinstance(image_stats, dict) else {}
+  top_image_styles = sorted(
+      style_counts.items(), key=lambda pair: int(pair[1]), reverse=True
+  )[:3] if isinstance(style_counts, dict) else []
+  image_style_text = ", ".join(
+      f"{IMAGE_STYLES.get(key, (key, ''))[0]}: {count}"
+      for key, count in top_image_styles
+  ) or "нет данных"
   return {
       "users": len(users), "active": active,
       "expired": expired, "no_sub": len(users) - active - expired,
@@ -844,6 +852,7 @@ def build_admin_stats() -> dict:
       "image_generated": int(image_stats.get("generated", 0)),
       "image_failed": int(image_stats.get("failed", 0)),
       "image_queued": int(image_stats.get("queued_jobs", 0)),
+      "image_style_text": image_style_text,
   }
 
 def admin_inline_keyboard() -> InlineKeyboardMarkup:
@@ -2436,6 +2445,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           f"⭐ Получено звёзд Telegram: {stats['stars']}\n"
           f"🖼 Оценки генераций: 👍 {stats['image_feedback_up']} · 👎 {stats['image_feedback_down']}\n"
           f"🎨 Генерации: {stats['image_generated']} готово · {stats['image_failed']} ошибок · {stats['image_queued']} в очереди\n"
+          f"🖌 Популярные стили: {stats['image_style_text']}\n"
           f"🎟 Промокодов: {stats['promos']}\n"
           f"🤖 Популярные модели: {top_model_text}\n"
           f"🕒 Обновлено: {dt.datetime.now(dt.timezone.utc).strftime('%d.%m.%Y %H:%M UTC')}"
@@ -3420,7 +3430,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pass
     if delivery_failures:
       await update.message.reply_text(
-          f"⚠️ Не удалось доставить в чат изображений: {delivery_failures}. Остальные результаты сохранены в истории."
+          f"⚠️ Не удалось доставить в чат изображений: {delivery_failures}. Остальные успешно отправленные результаты сохранены в истории."
       )
     if answer_text or not images:
       final_text = answer_text or "Модель не вернула текст или изображение."
