@@ -1681,14 +1681,76 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Дата: {date_label}\n\n"
         f"Промпт: {item.get('prompt', 'не сохранён')}"
     )
+    rating = item.get("rating")
+    rating_label = "Оцени результат:"
     await context.bot.send_photo(
         chat_id=query.message.chat_id,
         photo=file_id,
         caption=caption[:1024],
         reply_markup=InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton(("👍 Выбрано" if rating == 1 else "👍"), callback_data=f"history:rate:up:{int(raw_index)}"),
+                InlineKeyboardButton(("👎 Выбрано" if rating == -1 else "👎"), callback_data=f"history:rate:down:{int(raw_index)}"),
+            ],
+            [InlineKeyboardButton("📋 Показать промпт", callback_data=f"history:prompt:{int(raw_index)}")],
             [InlineKeyboardButton("🔁 Повторить генерацию", callback_data=f"history:repeat:{int(raw_index)}")],
             [InlineKeyboardButton("⬅️ К моим генерациям", callback_data="history:back")],
         ]),
+    )
+    return
+
+  if data.startswith("history:prompt:"):
+    raw_index = data.rsplit(":", 1)[1]
+    entries = user.get("image_history", [])
+    if not raw_index.isdigit() or int(raw_index) >= len(entries):
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text="Промпт этой генерации больше не найден.",
+      )
+      return
+    prompt = str(entries[int(raw_index)].get("prompt") or "").strip()
+    await context.bot.send_message(
+        chat_id=query.message.chat_id,
+        text=("📋 ПРОМПТ ГЕНЕРАЦИИ\n\n" + prompt) if prompt else "Промпт не сохранился.",
+    )
+    return
+
+  if data.startswith("history:rate:"):
+    parts = data.split(":")
+    if len(parts) != 4 or parts[2] not in ("up", "down") or not parts[3].isdigit():
+      return
+    index = int(parts[3])
+    entries = user.get("image_history", [])
+    if index >= len(entries):
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text="Запись уже недоступна. Открой историю заново.",
+      )
+      return
+    item = entries[index]
+    new_rating = 1 if parts[2] == "up" else -1
+    old_rating = item.get("rating")
+    if old_rating == new_rating:
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text="Ты уже поставил такую оценку. Спасибо! 💜",
+      )
+      return
+    feedback = user.setdefault("image_feedback", {"up": 0, "down": 0})
+    if not isinstance(feedback, dict):
+      feedback = {"up": 0, "down": 0}
+      user["image_feedback"] = feedback
+    if old_rating in (1, -1):
+      old_key = "up" if old_rating == 1 else "down"
+      feedback[old_key] = max(0, int(feedback.get(old_key, 0)) - 1)
+    new_key = "up" if new_rating == 1 else "down"
+    feedback[new_key] = int(feedback.get(new_key, 0)) + 1
+    item["rating"] = new_rating
+    item["rating_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+    save_state(DB)
+    await context.bot.send_message(
+        chat_id=query.message.chat_id,
+        text="Спасибо за оценку! Она поможет улучшать Нейрохрам 💜",
     )
     return
 
@@ -1771,6 +1833,11 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           chat_id=query.message.chat_id,
           photo=image_file,
           reply_markup=InlineKeyboardMarkup([
+              [
+                  InlineKeyboardButton("👍", callback_data="history:rate:up:last"),
+                  InlineKeyboardButton("👎", callback_data="history:rate:down:last"),
+              ],
+              [InlineKeyboardButton("📋 Показать промпт", callback_data="history:prompt:last")],
               [InlineKeyboardButton("🔁 Повторить ещё раз", callback_data="history:repeat:last")],
               [InlineKeyboardButton("⬅️ К моим генерациям", callback_data="history:back")],
           ]),
@@ -3013,6 +3080,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       sent_photo = await update.message.reply_photo(
           photo=bio,
           reply_markup=InlineKeyboardMarkup([
+              [
+                  InlineKeyboardButton("👍", callback_data=f"history:rate:up:{len(user.get('image_history', []))}"),
+                  InlineKeyboardButton("👎", callback_data=f"history:rate:down:{len(user.get('image_history', []))}"),
+              ],
+              [InlineKeyboardButton("📋 Показать промпт", callback_data=f"history:prompt:{len(user.get('image_history', []))}")],
               [InlineKeyboardButton("🔁 Повторить генерацию", callback_data=f"history:repeat:{len(user.get('image_history', []))}")],
               [InlineKeyboardButton("🖼 Мои генерации", callback_data="history:back")],
           ]),
