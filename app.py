@@ -988,8 +988,8 @@ def create_profile_card_image(user: dict, telegram_user) -> io.BytesIO:
     draw.text((x+52, y+108), hint, font=fit(hint, regular_data, 14, card_w-104, 11), fill=(151, 137, 178))
 
   # Спокойный футер без декоративного перегруза.
-  draw.line((68, 884, 1132, 884), fill=(70, 52, 101), width=2)
-  draw.text((70, 889), "НЕЙРОХРАМ  ·  ТВОЙ ИИ. ТВОИ ВОЗМОЖНОСТИ.", font=small_font, fill=(169, 148, 207))
+  draw.line((68, 874, 1132, 874), fill=(70, 52, 101), width=2)
+  draw.text((70, 878), "НЕЙРОХРАМ  ·  ТВОЙ ИИ. ТВОИ ВОЗМОЖНОСТИ.", font=small_font, fill=(169, 148, 207))
 
   output = io.BytesIO()
   output.name = "neurokhram_profile.png"
