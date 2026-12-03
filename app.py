@@ -578,8 +578,27 @@ def sync_achievements(user: dict) -> list[tuple[str, str, str, int, str]]:
     if int(user.get(field, 0) or 0) >= target and achievement_id not in unlocked:
       unlocked.append(achievement_id)
       newly_unlocked.append((achievement_id, title, description, target, emoji))
-  if newly_unlocked:
+
+  # Every newly reached level grants one subscription day, exactly once.
+  # Lifetime subscribers keep their permanent access and receive no extra days.
+  points = len(unlocked)
+  reached_level = 1 + points // 3
+  claimed_levels = user.setdefault("level_rewards_claimed", [])
+  if not isinstance(claimed_levels, list):
+    claimed_levels = []
+    user["level_rewards_claimed"] = claimed_levels
+  newly_rewarded_levels = []
+  for level in range(2, reached_level + 1):
+    if level in claimed_levels:
+      continue
+    claimed_levels.append(level)
+    if not user.get("lifetime_access"):
+      grant_days(user, 1)
+      newly_rewarded_levels.append(level)
+  if newly_unlocked or newly_rewarded_levels:
     save_state(DB)
+  if newly_rewarded_levels:
+    user["level_reward_days_total"] = int(user.get("level_reward_days_total", 0)) + len(newly_rewarded_levels)
   return newly_unlocked
 
 
@@ -601,7 +620,10 @@ def achievements_text(user: dict) -> str:
   next_level_at = ((points // 3) + 1) * 3
   lines.insert(2, f"Уровень: {level} · Очки достижений: {points}/{len(ACHIEVEMENTS)}")
   lines.insert(3, f"До следующего уровня: {max(0, next_level_at - points)} достижения")
-  lines.insert(4, "")
+  reward_days = int(user.get("level_reward_days_total", 0) or 0)
+  lines.insert(4, f"🎁 Бонусы за уровни: начислено {reward_days} дн. подписки")
+  lines.insert(5, "Каждый новый уровень приносит +1 день подписки.")
+  lines.insert(6, "")
   return "\n".join(lines)
 
 
