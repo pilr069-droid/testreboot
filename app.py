@@ -545,6 +545,7 @@ def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
       [KeyboardButton("🤖 Модель"), KeyboardButton("🧹 Очистить память")],
       [KeyboardButton("⭐ Тарифы"), KeyboardButton("🎟 Промокод")],
       [KeyboardButton("👤 Профиль"), KeyboardButton("📋 Модели API")],
+      [KeyboardButton("🎁 Пригласить друга")],
       [KeyboardButton("📄 Документы")],
       [KeyboardButton("🆘 Поддержка")],
   ]
@@ -743,8 +744,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
   if is_blocked_user(update):
     await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
     return
+  is_new_user = str(update.effective_user.id) not in DB.get("users", {})
   user = get_user(update.effective_user.id, update.effective_user.username)
   user["awaiting"] = None
+  if is_new_user and context.args:
+    referral_arg = context.args[0].strip()
+    if referral_arg.startswith("ref_") and referral_arg[4:].isdigit():
+      inviter_id = referral_arg[4:]
+      if inviter_id != str(update.effective_user.id):
+        inviter = DB.get("users", {}).get(inviter_id)
+        if inviter and not inviter.get("blocked"):
+          user["referred_by"] = inviter_id
   save_state(DB)
   model_label = MODELS[user["model"]][0]
   trial_hint = (
@@ -762,6 +772,35 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
       "Доступ к журналу есть только у администрации."
   )
   await update.message.reply_text(text, reply_markup=main_keyboard(update))
+
+
+async def show_referral(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  if is_blocked_user(update):
+    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
+  user_id = str(update.effective_user.id)
+  me = await context.bot.get_me()
+  referral_link = f"https://t.me/{me.username}?start=ref_{user_id}"
+  invited = [
+      info for info in DB.get("users", {}).values()
+      if str(info.get("referred_by", "")) == user_id
+  ]
+  rewarded = sum(1 for info in invited if info.get("referral_rewarded"))
+  text = (
+      "🎁 РЕФЕРАЛЬНАЯ ПРОГРАММА «НЕЙРОХРАМ»\n\n"
+      "Приглашай друзей по своей ссылке. Когда новый пользователь впервые "
+      "оплатит подписку, ты получишь +3 дня, и ему начислится +3 дня.\n\n"
+      f"👥 Перешли по ссылке: {len(invited)}\n"
+      f"⭐ Успешных приглашений: {rewarded}\n\n"
+      "Твоя персональная ссылка:\n"
+      f"{referral_link}\n\n"
+      "Учитываются только новые аккаунты, впервые пришедшие по твоей ссылке. "
+      "Самоприглашения и повторные награды не засчитываются."
+  )
+  keyboard = InlineKeyboardMarkup([
+      [InlineKeyboardButton("📤 Поделиться ссылкой", url=f"https://t.me/share/url?url={referral_link}")],
+  ])
+  await update.message.reply_text(text, reply_markup=keyboard, disable_web_page_preview=True)
 
 
 async def show_documents(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1168,6 +1207,37 @@ async def successful_payment_handler(
     del processed[:-5000]
   user["stars_spent"] = int(user.get("stars_spent", 0)) + int(sp.total_amount)
   DB["total_stars"] = int(DB.get("total_stars", 0)) + int(sp.total_amount)
+
+  # Реферальная награда начисляется только после первой успешной оплаты
+  # приглашённого пользователя; один приглашённый аккаунт даёт одну награду.
+  inviter_id = str(user.get("referred_by", ""))
+  if inviter_id and not user.get("referral_rewarded"):
+    inviter = DB.get("users", {}).get(inviter_id)
+    if inviter and not inviter.get("blocked"):
+      inviter_days = 3
+      invited_days = 3
+      if not inviter.get("lifetime_access"):
+        grant_days(inviter, inviter_days)
+      if not user.get("lifetime_access"):
+        grant_days(user, invited_days)
+      user["referral_rewarded"] = True
+      user["referral_rewarded_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+      inviter["referrals_rewarded"] = int(inviter.get("referrals_rewarded", 0)) + 1
+      save_state(DB)
+      try:
+        await context.bot.send_message(
+            chat_id=int(inviter_id),
+            text=(
+                "🎉 Твой друг впервые оплатил подписку в Нейрохраме! "
+                "Тебе начислено +3 дня."
+                if not inviter.get("lifetime_access")
+                else "🎉 Твой друг впервые оплатил подписку в Нейрохраме! Спасибо за приглашение."
+            ),
+        )
+      except Exception as exc:
+        print("Не удалось отправить реферальное уведомление:", type(exc).__name__)
+      if not user.get("lifetime_access"):
+        await update.message.reply_text("🎁 Бонус за приглашение: тебе начислено +3 дня подписки.")
   save_state(DB)
   await update.message.reply_text(
       f"🎉 Оплата прошла!\n\n{access_message}",
@@ -2034,6 +2104,7 @@ MENU_BUTTONS = {
     "👤 Профиль": show_profile,
     "🆘 Поддержка": show_support,
     "📋 Модели API": list_available_models,
+    "🎁 Пригласить друга": show_referral,
     "📄 Документы": show_documents,
     "🛠 Админ-панель": show_admin_panel,
 }
