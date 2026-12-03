@@ -1985,7 +1985,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return
 
   if data == "history:back":
-    entries = user.get("image_history", [])
+    entries = ensure_image_history_ids(user)
     if not entries:
       await query.edit_message_text("История генераций пока пуста.")
       return
@@ -1996,7 +1996,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       date_label = stamp.astimezone().strftime("%d.%m %H:%M") if stamp else "без даты"
       buttons.append([InlineKeyboardButton(
           f"🖼 {date_label} · {str(item.get('model', 'Модель'))[:22]}",
-          callback_data=f"history:view:{index}",
+          callback_data=f"history:view:{item['id']}",
       )])
     await context.bot.send_message(
         chat_id=query.message.chat_id,
