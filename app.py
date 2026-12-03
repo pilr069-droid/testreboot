@@ -1695,13 +1695,19 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
   if data.startswith("history:repeat:"):
     raw_index = data.rsplit(":", 1)[1]
     entries = user.get("image_history", [])
-    if not raw_index.isdigit() or int(raw_index) >= len(entries):
+    if raw_index == "last":
+      repeat_index = len(entries) - 1
+    elif raw_index.isdigit():
+      repeat_index = int(raw_index)
+    else:
+      repeat_index = -1
+    if repeat_index < 0 or repeat_index >= len(entries):
       await context.bot.send_message(
           chat_id=query.message.chat_id,
           text="Эта генерация больше не найдена. Открой историю заново.",
       )
       return
-    item = entries[int(raw_index)]
+    item = entries[repeat_index]
     prompt = str(item.get("prompt") or "").strip()
     if not prompt:
       await context.bot.send_message(
@@ -1765,7 +1771,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           chat_id=query.message.chat_id,
           photo=image_file,
           reply_markup=InlineKeyboardMarkup([
-              [InlineKeyboardButton("🔁 Повторить ещё раз", callback_data=f"history:repeat:{int(raw_index)}")],
+              [InlineKeyboardButton("🔁 Повторить ещё раз", callback_data="history:repeat:last")],
               [InlineKeyboardButton("⬅️ К моим генерациям", callback_data="history:back")],
           ]),
       )
