@@ -2144,8 +2144,13 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       return
     user["image_variants"] = int(raw_count)
     save_state(DB)
+    usage_note = (
+        "\n⚠️ Каждый вариант — отдельный запрос к Cloudflare; 3 варианта используют примерно втрое больше запросов, чем 1."
+        if int(raw_count) > 1 else
+        "\nРасход запросов минимальный: один вариант за генерацию."
+    )
     await query.edit_message_text(
-        f"✅ Количество вариантов: {raw_count}. Настройка сохранена.",
+        f"✅ Количество вариантов: {raw_count}. Настройка сохранена." + usage_note,
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎨 Открыть настройки", callback_data="image_settings:open")]]),
     )
     return
@@ -2731,6 +2736,7 @@ async def _generate_flux_variants(
     )
   generated: list[bytes] = []
   failures = 0
+  last_error: Exception | None = None
   async with _IMAGE_GENERATION_LOCK:
     for index in range(requested):
       await status_message.edit_text(
@@ -2740,6 +2746,7 @@ async def _generate_flux_variants(
         generated.append(await _call_cloudflare_flux(client, prompt))
       except Exception as exc:
         failures += 1
+        last_error = exc
         print(f"Ошибка варианта FLUX {index + 1}/{requested}:", type(exc).__name__)
   stats = DB.setdefault("image_generation_stats", {})
   stats["requested"] = int(stats.get("requested", 0)) + requested
@@ -2750,6 +2757,8 @@ async def _generate_flux_variants(
   styles = stats.setdefault("styles", {})
   styles[style_key] = int(styles.get(style_key, 0)) + 1
   save_state(DB)
+  if not generated and last_error is not None:
+    raise last_error
   return generated, failures, queued
 
 
@@ -3418,11 +3427,21 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       for i in range(0, len(final_text), 4000):
         await update.message.reply_text(final_text[i : i + 4000])
   except httpx.ConnectError:
+    if model_id == "cloudflare-flux-1-schnell" and 'generation_status' in locals():
+      try:
+        await generation_status.delete()
+      except Exception:
+        pass
     print("Ошибка сети: ConnectError")
     await update.message.reply_text(
         "🌐 Нет соединения с API (проверь интернет/VPN)."
     )
   except Exception as e:
+    if model_id == "cloudflare-flux-1-schnell" and 'generation_status' in locals():
+      try:
+        await generation_status.delete()
+      except Exception:
+        pass
     print("Ошибка API:", type(e).__name__, e)
     error_text = str(e).lower()
     if "8007" in error_text or "nsfw content" in error_text or "input prompt contains nsfw" in error_text:
