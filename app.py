@@ -5,6 +5,7 @@ from collections import deque
 import io
 import json
 import os
+import hmac
 from pathlib import Path
 import threading
 import uuid
@@ -75,6 +76,7 @@ ADMIN_USERNAME = (
 )
 ADMIN_ID_RAW = os.getenv("ADMIN_ID", "").strip()
 ADMIN_ID = int(ADMIN_ID_RAW) if ADMIN_ID_RAW.isdigit() else None
+ADMIN_WEB_TOKEN = os.getenv("ADMIN_WEB_TOKEN", "").strip()
 
 if not BOT_TOKEN or not GEMINI_API_KEY:
   raise RuntimeError(
@@ -3591,6 +3593,124 @@ async def _health_handler(request: web.Request) -> web.Response:
   return web.Response(text="OK")
 
 
+async def _dashboard_handler(request: web.Request) -> web.Response:
+  dashboard_path = BASE_DIR / "dashboard.html"
+  if not dashboard_path.exists():
+    return web.Response(text="Панель ещё не установлена.", status=503)
+  return web.FileResponse(
+      dashboard_path,
+      headers={"Cache-Control": "no-store"},
+  )
+
+
+def _admin_web_authorized(request: web.Request) -> bool:
+  supplied = request.headers.get("Authorization", "")
+  if not ADMIN_WEB_TOKEN or len(ADMIN_WEB_TOKEN) < 32:
+    return False
+  if not supplied.startswith("Bearer "):
+    return False
+  candidate = supplied[7:].strip()
+  return hmac.compare_digest(candidate, ADMIN_WEB_TOKEN)
+
+
+def _dashboard_daily_series(days: int = 14) -> dict:
+  now = dt.datetime.now(dt.timezone.utc)
+  start = (now - dt.timedelta(days=days - 1)).date()
+  labels = [(start + dt.timedelta(days=i)).isoformat() for i in range(days)]
+  requests_by_day = {label: 0 for label in labels}
+  registrations_by_day = {label: 0 for label in labels}
+  for item in list(DB.get("request_logs", [])):
+    if not isinstance(item, dict):
+      continue
+    stamp = parse_dt(item.get("at"))
+    if stamp:
+      key = stamp.astimezone(dt.timezone.utc).date().isoformat()
+      if key in requests_by_day:
+        requests_by_day[key] += 1
+  for info in list(DB.get("users", {}).values()):
+    if not isinstance(info, dict):
+      continue
+    stamp = parse_dt(info.get("created_at"))
+    if stamp:
+      key = stamp.astimezone(dt.timezone.utc).date().isoformat()
+      if key in registrations_by_day:
+        registrations_by_day[key] += 1
+  return {
+      "labels": labels,
+      "requests": [requests_by_day[key] for key in labels],
+      "registrations": [registrations_by_day[key] for key in labels],
+      "note": "Журнал запросов хранит максимум 2000 последних записей и очищается через 30 дней; старые профили могут не иметь даты регистрации.",
+  }
+
+
+async def _admin_dashboard_api(request: web.Request) -> web.Response:
+  if not _admin_web_authorized(request):
+    return web.json_response({"error": "unauthorized"}, status=401)
+  stats = build_admin_stats()
+  series = _dashboard_daily_series(14)
+  users = list(DB.get("users", {}).items())
+  latest_logs = [
+      item for item in DB.get("request_logs", [])
+      if isinstance(item, dict)
+  ]
+  latest_logs.sort(key=lambda item: str(item.get("at", "")), reverse=True)
+  activity = []
+  for item in latest_logs[:8]:
+    activity.append({
+        "at": str(item.get("at", "")),
+        "username": str(item.get("username") or item.get("user_id") or "—"),
+        "model": str(item.get("model") or "—"),
+        "prompt": str(item.get("prompt") or "")[:120],
+    })
+  image_stats = DB.get("image_generation_stats", {})
+  styles = image_stats.get("styles", {}) if isinstance(image_stats, dict) else {}
+  style_rows = [
+      {"name": IMAGE_STYLES.get(key, (key, ""))[0], "count": int(value)}
+      for key, value in (styles.items() if isinstance(styles, dict) else [])
+  ]
+  style_rows.sort(key=lambda row: row["count"], reverse=True)
+  return web.json_response({
+      "stats": stats,
+      "series": series,
+      "top_models": [{"name": name, "count": count} for name, count in stats.get("top_models", [])],
+      "top_styles": style_rows[:5],
+      "activity": activity,
+      "meta": {
+          "updated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+          "user_count": len(users),
+          "log_count": len(latest_logs),
+          "persistent_volume": _USING_PERSISTENT_VOLUME,
+          "state_encrypted": _STATE_ENCRYPTION_KEY is not None,
+      },
+  })
+
+
+async def _admin_users_api(request: web.Request) -> web.Response:
+  if not _admin_web_authorized(request):
+    return web.json_response({"error": "unauthorized"}, status=401)
+  query = request.query.get("q", "").strip().lower()[:80]
+  rows = []
+  for user_id, info in list(DB.get("users", {}).items()):
+    if not isinstance(info, dict):
+      continue
+    username = str(info.get("username") or "")
+    if query and query not in str(user_id).lower() and query not in username.lower():
+      continue
+    rows.append({
+        "id": str(user_id),
+        "username": username,
+        "blocked": bool(info.get("blocked")),
+        "active": has_active_sub(info),
+        "lifetime": bool(info.get("lifetime_access")),
+        "sub_until": str(info.get("sub_until") or ""),
+        "requests": int(info.get("requests_count", 0) or 0),
+        "created_at": str(info.get("created_at") or ""),
+        "stars_spent": int(info.get("stars_spent", 0) or 0),
+    })
+  rows.sort(key=lambda row: row["requests"], reverse=True)
+  return web.json_response({"users": rows[:100], "total_matches": len(rows)})
+
+
 def _start_background_web_server() -> None:
   port = int(os.environ.get("PORT", "10000"))
 
@@ -3600,8 +3720,11 @@ def _start_background_web_server() -> None:
 
     async def _serve() -> None:
       web_app = web.Application()
-      web_app.router.add_get("/", _health_handler)
+      web_app.router.add_get("/", _dashboard_handler)
+      web_app.router.add_get("/admin", _dashboard_handler)
       web_app.router.add_get("/health", _health_handler)
+      web_app.router.add_get("/api/admin/overview", _admin_dashboard_api)
+      web_app.router.add_get("/api/admin/users", _admin_users_api)
       runner = web.AppRunner(web_app)
       await runner.setup()
       site = web.TCPSite(runner, "0.0.0.0", port)
