@@ -881,40 +881,36 @@ def profile_text(user: dict, telegram_user) -> str:
 
 
 def create_profile_card_image(user: dict, telegram_user) -> io.BytesIO:
-  """Создаёт фирменную фиолетовую иллюстрацию-карточку профиля."""
-  width, height = 1200, 675
+  """Создаёт подробную фирменную карточку профиля в фиолетовой палитре."""
+  width, height = 1200, 780
   image = Image.new("RGB", (width, height), (9, 6, 25))
   draw = ImageDraw.Draw(image)
   for y in range(height):
     t = y / height
-    draw.line((0, y, width, y), fill=(int(10 + 15*t), int(5 + 5*t), int(28 + 35*t)))
-  draw.ellipse((650, -300, 1370, 420), fill=(37, 13, 87))
-  draw.ellipse((-330, 350, 420, 1050), fill=(28, 12, 72))
-  for i in range(34):
+    draw.line((0, y, width, y), fill=(int(9 + 14*t), int(5 + 6*t), int(27 + 34*t)))
+  draw.ellipse((730, -330, 1430, 370), fill=(38, 13, 91))
+  draw.ellipse((-360, 440, 410, 1170), fill=(30, 12, 75))
+  for i in range(48):
     x = (i * 197 + 61) % width
     y = (i * 113 + 29) % height
-    radius = 2 + (i % 3)
+    radius = 1 + (i % 3)
     draw.ellipse((x-radius, y-radius, x+radius, y+radius), fill=(116, 75, 220))
-  # Орбитальные кольца и светящийся символ нейросети.
+  # Фирменный орбитальный знак справа.
   for box, color, line_width in [
-      ((720, 42, 1120, 442), (91, 48, 176), 3),
-      ((770, 92, 1070, 392), (150, 91, 255), 3),
-      ((815, 137, 1025, 347), (205, 166, 255), 2),
+      ((795, 24, 1145, 374), (91, 48, 176), 3),
+      ((835, 64, 1105, 334), (150, 91, 255), 3),
+      ((875, 104, 1065, 294), (205, 166, 255), 2),
   ]:
     draw.ellipse(box, outline=color, width=line_width)
-  # Стилизованный мозг из симметричных неоновых долей.
   lobes = [
-      (845, 160, 955, 285), (895, 125, 1010, 270),
-      (940, 145, 1050, 280), (820, 205, 930, 315),
-      (900, 215, 1010, 330), (965, 205, 1060, 305),
+      (875, 125, 965, 240), (915, 98, 1005, 225),
+      (960, 120, 1050, 245), (855, 170, 945, 275),
+      (925, 175, 1015, 290), (980, 165, 1060, 265),
   ]
   for box in lobes:
     draw.ellipse(box, fill=(56, 27, 111), outline=(190, 139, 255), width=4)
-  draw.line((940, 155, 940, 315), fill=(232, 210, 255), width=4)
-  for offset in (0, 28, 56):
-    draw.arc((850+offset, 175+offset//3, 940+offset, 270+offset//3), 35, 300, fill=(224, 194, 255), width=3)
-    draw.arc((940-offset, 175+offset//3, 1030-offset, 270+offset//3), 230, 140, fill=(224, 194, 255), width=3)
-  # Шрифты уже входят в репозиторий для русскоязычной статистики.
+  draw.line((955, 130, 955, 278), fill=(232, 210, 255), width=4)
+
   font_dir = BASE_DIR / "fonts"
   regular_data = base64.b64decode((font_dir / "DejaVuSans.ttf.b64").read_text(encoding="ascii"))
   bold_data = base64.b64decode((font_dir / "DejaVuSans-Bold.ttf.b64").read_text(encoding="ascii"))
@@ -922,31 +918,69 @@ def create_profile_card_image(user: dict, telegram_user) -> io.BytesIO:
     return ImageFont.truetype(io.BytesIO(data), size=size)
   title_font = font(bold_data, 48)
   subtitle_font = font(regular_data, 22)
-  label_font = font(bold_data, 18)
-  value_font = font(bold_data, 38)
-  draw.text((64, 58), "НЕЙРОХРАМ", font=title_font, fill=(250, 245, 255))
-  draw.text((68, 120), "ЛИЧНЫЙ КАБИНЕТ", font=subtitle_font, fill=(193, 164, 245))
-  draw.rounded_rectangle((64, 175, 580, 220), radius=20, fill=(39, 20, 77), outline=(111, 73, 185), width=2)
-  status = "ПОДПИСКА АКТИВНА" if has_active_sub(user) else "ДОСТУП ПО ТАРИФУ"
-  draw.text((88, 186), f"✦  {status}", font=label_font, fill=(218, 192, 255))
-  model_label = MODELS.get(user.get("model", DEFAULT_MODEL), MODELS[DEFAULT_MODEL])[0]
-  cards = [
-      ("ЗАПРОСЫ", str(int(user.get("requests_count", 0))), (181, 139, 255)),
-      ("ПОТРАЧЕНО STARS", str(int(user.get("stars_spent", 0))), (255, 207, 112)),
-      ("МОДЕЛЬ", model_label[:22], (151, 185, 255)),
+  label_font = font(bold_data, 17)
+  small_font = font(regular_data, 17)
+  value_font = font(bold_data, 34)
+
+  username = f"@{telegram_user.username}" if telegram_user.username else "Пользователь Telegram"
+  draw.text((64, 48), "НЕЙРОХРАМ", font=title_font, fill=(250, 245, 255))
+  draw.text((68, 110), "ЛИЧНЫЙ КАБИНЕТ", font=subtitle_font, fill=(193, 164, 245))
+  draw.text((68, 158), username[:32], font=font(bold_data, 25), fill=(240, 230, 255))
+  draw.text((68, 198), f"TELEGRAM ID  •  {telegram_user.id}", font=small_font, fill=(159, 139, 198))
+
+  now = dt.datetime.now(dt.timezone.utc)
+  until = parse_dt(user.get("sub_until"))
+  if user.get("lifetime_access"):
+    sub_line = "ДОСТУП: НАВСЕГДА  ♾"
+    sub_hint = "Бессрочная подписка"
+  elif until and until > now:
+    hours = max(0, int((until-now).total_seconds() // 3600))
+    sub_line = f"ДОСТУП: АКТИВЕН  •  {hours // 24} дн. {hours % 24} ч."
+    sub_hint = "До " + until.strftime("%d.%m.%Y %H:%M UTC")
+  else:
+    sub_line = "ДОСТУП: НЕ АКТИВЕН"
+    sub_hint = "Выбери тариф, чтобы продолжить"
+  draw.rounded_rectangle((64, 260, 730, 345), radius=22, fill=(35, 18, 72), outline=(119, 77, 194), width=2)
+  draw.text((88, 274), sub_line, font=label_font, fill=(224, 199, 255))
+  draw.text((88, 309), sub_hint, font=small_font, fill=(175, 153, 215))
+
+  created = parse_dt(user.get("created_at"))
+  created_text = created.strftime("%d.%m.%Y") if created else "нет данных"
+  model_label = str(MODELS.get(user.get("model", DEFAULT_MODEL), MODELS[DEFAULT_MODEL])[0])
+  ticket_items = [
+      ticket for ticket in DB.get("tickets", {}).values()
+      if str(ticket.get("user_id")) == str(telegram_user.id)
   ]
-  for index, (label, value, accent) in enumerate(cards):
-    x = 64 + index * 350
-    draw.rounded_rectangle((x, 500, x+320, 620), radius=24, fill=(25, 16, 51), outline=(85, 59, 137), width=2)
-    draw.rounded_rectangle((x+22, 522, x+29, 596), radius=4, fill=accent)
-    draw.text((x+48, 520), label, font=label_font, fill=(169, 150, 207))
-    draw.text((x+48, 558), value, font=value_font, fill=(247, 241, 255))
+  open_tickets = sum(1 for ticket in ticket_items if ticket.get("status") == "open")
+  context_count = len(user.get("history", []))
+  cards = [
+      ("ЗАПРОСЫ ВСЕГО", f"{int(user.get('requests_count', 0)):,}".replace(",", " "), "Все обращения к ИИ", (181, 139, 255)),
+      ("ПОТРАЧЕНО STARS", f"{int(user.get('stars_spent', 0)):,}".replace(",", " "), "Оплата подписок", (255, 207, 112)),
+      ("ТЕКУЩАЯ МОДЕЛЬ", model_label, "Выбранная нейросеть", (151, 185, 255)),
+      ("РЕГИСТРАЦИЯ", created_text, "Дата первого входа", (190, 142, 255)),
+      ("КОНТЕКСТ ДИАЛОГА", f"{context_count}/{MAX_HISTORY}", "Сообщений в памяти чата", (112, 213, 203)),
+      ("ПОДДЕРЖКА", f"{len(ticket_items)} всего  •  {open_tickets} открыто", "Твои обращения", (255, 157, 190)),
+  ]
+  positions = [(64, 390), (445, 390), (826, 390), (64, 570), (445, 570), (826, 570)]
+  for (label, value, hint, accent), (x, y) in zip(cards, positions):
+    draw.rounded_rectangle((x, y, x+350, y+150), radius=22, fill=(25, 16, 51), outline=(85, 59, 137), width=2)
+    draw.rounded_rectangle((x+18, y+22, x+24, y+126), radius=3, fill=accent)
+    draw.text((x+40, y+18), label, font=label_font, fill=(169, 150, 207))
+    # Подбираем размер шрифта по фактической ширине — длинные названия моделей
+    # уменьшаются автоматически и больше не вылезают за границы карточки.
+    fitted = value_font
+    max_width = 285
+    while fitted.size > 18 and draw.textbbox((0, 0), value, font=fitted)[2] > max_width:
+      fitted = font(bold_data, fitted.size - 1)
+    draw.text((x+40, y+52), value, font=fitted, fill=(247, 241, 255))
+    draw.text((x+40, y+112), hint, font=small_font, fill=(145, 128, 179))
+
+  draw.text((68, 744), "ТВОЁ ПРОСТРАНСТВО ИСКУССТВЕННОГО ИНТЕЛЛЕКТА", font=small_font, fill=(132, 112, 171))
   output = io.BytesIO()
   output.name = "neurokhram_profile.png"
   image.save(output, format="PNG", optimize=True)
   output.seek(0)
   return output
-
 
 def profile_inline_keyboard() -> InlineKeyboardMarkup:
   return InlineKeyboardMarkup([
