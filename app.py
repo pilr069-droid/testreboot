@@ -3752,6 +3752,125 @@ async def _admin_dashboard_api(request: web.Request) -> web.Response:
   })
 
 
+def _record_web_admin_action(action: str, target_id: str = "") -> None:
+  audit = DB.setdefault("admin_audit", [])
+  audit.append({
+      "at": dt.datetime.now(dt.timezone.utc).isoformat(),
+      "admin_id": "web",
+      "action": f"{action}:{target_id}"[:120],
+  })
+  del audit[:-500]
+  save_state(DB)
+
+
+async def _admin_user_action_api(request: web.Request) -> web.Response:
+  if not _admin_web_authorized(request):
+    return web.json_response({"error": "unauthorized"}, status=401)
+  target_id = request.match_info.get("user_id", "")
+  if not target_id.isdigit():
+    return web.json_response({"error": "invalid_user_id"}, status=400)
+  if ADMIN_ID is not None and target_id == str(ADMIN_ID):
+    return web.json_response({"error": "cannot_modify_admin"}, status=403)
+  info = DB.get("users", {}).get(target_id)
+  if not isinstance(info, dict):
+    return web.json_response({"error": "user_not_found"}, status=404)
+  try:
+    payload = await request.json()
+  except Exception:
+    return web.json_response({"error": "invalid_json"}, status=400)
+  if not isinstance(payload, dict):
+    return web.json_response({"error": "invalid_payload"}, status=400)
+
+  action = str(payload.get("action", "")).strip()
+  if action == "grant_days":
+    try:
+      days = int(payload.get("days", 0))
+    except (TypeError, ValueError):
+      days = 0
+    if not 1 <= days <= 3650:
+      return web.json_response({"error": "days_must_be_1_to_3650"}, status=400)
+    if info.get("lifetime_access"):
+      return web.json_response({"error": "user_has_lifetime"}, status=409)
+    until = grant_days(info, days)
+    _record_web_admin_action(f"grant_{days}_days", target_id)
+    return web.json_response({"ok": True, "subscription": format_sub_status(info), "sub_until": until.isoformat()})
+
+  if action == "grant_lifetime":
+    info["lifetime_access"] = True
+    info["sub_until"] = None
+    save_state(DB)
+    _record_web_admin_action("grant_lifetime", target_id)
+    return web.json_response({"ok": True, "subscription": format_sub_status(info)})
+
+  if action == "remove_subscription":
+    info["lifetime_access"] = False
+    info["sub_until"] = None
+    save_state(DB)
+    _record_web_admin_action("remove_subscription", target_id)
+    return web.json_response({"ok": True, "subscription": format_sub_status(info)})
+
+  if action == "toggle_block":
+    info["blocked"] = not bool(info.get("blocked"))
+    save_state(DB)
+    _record_web_admin_action("block" if info["blocked"] else "unblock", target_id)
+    return web.json_response({"ok": True, "blocked": bool(info["blocked"])})
+
+  if action == "clear_history":
+    info["history"] = []
+    save_state(DB)
+    _record_web_admin_action("clear_history", target_id)
+    return web.json_response({"ok": True})
+
+  return web.json_response({"error": "unknown_action"}, status=400)
+
+
+async def _admin_audit_api(request: web.Request) -> web.Response:
+  if not _admin_web_authorized(request):
+    return web.json_response({"error": "unauthorized"}, status=401)
+  rows = [
+      item for item in DB.get("admin_audit", [])
+      if isinstance(item, dict)
+  ]
+  rows.sort(key=lambda item: str(item.get("at", "")), reverse=True)
+  return web.json_response({"events": rows[:100]})
+
+
+async def _admin_backup_api(request: web.Request) -> web.Response:
+  if not _admin_web_authorized(request):
+    return web.json_response({"error": "unauthorized"}, status=401)
+  save_state(DB)
+  created = _create_encrypted_backup()
+  if not created:
+    return web.json_response({
+        "error": "encrypted_backup_unavailable",
+        "message": "Локальная зашифрованная копия не создана. Проверь BOT_STATE_ENCRYPTION_KEY и файл состояния.",
+    }, status=409)
+  _record_web_admin_action("manual_encrypted_backup")
+  return web.json_response({"ok": True, "message": "Локальная зашифрованная копия создана."})
+
+
+async def _admin_restart_api(request: web.Request) -> web.Response:
+  if not _admin_web_authorized(request):
+    return web.json_response({"error": "unauthorized"}, status=401)
+  try:
+    payload = await request.json()
+  except Exception:
+    payload = {}
+  if not isinstance(payload, dict) or payload.get("confirm") is not True:
+    return web.json_response({"error": "confirmation_required"}, status=400)
+  save_state(DB)
+  _create_encrypted_backup()
+  _record_web_admin_action("process_restart")
+  def restart_process() -> None:
+    print("Получена команда администратора на перезапуск процесса.")
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+  threading.Timer(1.5, restart_process).start()
+  return web.json_response({
+      "ok": True,
+      "message": "Перезапуск запрошен. Страница временно станет недоступна.",
+  })
+
+
 async def _admin_users_api(request: web.Request) -> web.Response:
   if not _admin_web_authorized(request):
     return web.json_response({"error": "unauthorized"}, status=401)
@@ -3792,6 +3911,10 @@ def _start_background_web_server() -> None:
       web_app.router.add_get("/health", _health_handler)
       web_app.router.add_get("/api/admin/overview", _admin_dashboard_api)
       web_app.router.add_get("/api/admin/users", _admin_users_api)
+      web_app.router.add_post("/api/admin/users/{user_id}/action", _admin_user_action_api)
+      web_app.router.add_get("/api/admin/audit", _admin_audit_api)
+      web_app.router.add_post("/api/admin/backup", _admin_backup_api)
+      web_app.router.add_post("/api/admin/restart", _admin_restart_api)
       runner = web.AppRunner(web_app)
       await runner.setup()
       site = web.TCPSite(runner, "0.0.0.0", port)
