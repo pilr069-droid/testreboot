@@ -440,6 +440,7 @@ def get_user(user_id: int, username: str | None = None) -> dict:
   u.setdefault("awaiting", None)
   u.setdefault("requests_count", 0)
   u.setdefault("trial_used", False)
+  u.setdefault("character_age", None)
   return u
 
 
@@ -534,6 +535,7 @@ def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
       [KeyboardButton("⭐ Тарифы"), KeyboardButton("🎟 Промокод")],
       [KeyboardButton("👤 Профиль"), KeyboardButton("📋 Модели API")],
       [KeyboardButton("📄 Документы")],
+      [KeyboardButton("🎨 Возраст персонажа")],
       [KeyboardButton("🆘 Поддержка")],
   ]
   if is_admin(update):
@@ -1053,6 +1055,23 @@ async def choose_model(update: Update, context: ContextTypes.DEFAULT_TYPE):
   user = get_user(update.effective_user.id, update.effective_user.username)
   await update.message.reply_text(
       "🤖 Выбери модель:", reply_markup=models_inline_keyboard(user["model"])
+  )
+
+
+async def set_character_age(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  if is_blocked_user(update):
+    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  user["awaiting"] = "character_age"
+  save_state(DB)
+  current_age = user.get("character_age")
+  current_text = f"Текущий возраст персонажа: {current_age} лет.\n\n" if current_age else ""
+  await update.message.reply_text(
+      current_text
+      + "🎨 Укажи возраст персонажа числом от 1 до 99.\n"
+      "Например: 14, 18 или 25.\n"
+      "Для отмены напиши «отмена»."
   )
 
 
@@ -1669,6 +1688,7 @@ MENU_BUTTONS = {
     "🆘 Поддержка": show_support,
     "📋 Модели API": list_available_models,
     "📄 Документы": show_documents,
+    "🎨 Возраст персонажа": set_character_age,
     "🛠 Админ-панель": show_admin_panel,
 }
 
@@ -1708,6 +1728,29 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       user.pop("active_ticket_id", None)
       await update.message.reply_text(
           "Отменено.", reply_markup=main_keyboard(update)
+      )
+      return
+    if awaiting == "character_age":
+      if not user_text.isdigit() or not 1 <= int(user_text) <= 99:
+        user["awaiting"] = "character_age"
+        save_state(DB)
+        await update.message.reply_text(
+            "⚠️ Введи целый возраст от 1 до 99. Например: 14 или 22. "
+            "Для отмены напиши «отмена»."
+        )
+        return
+      age = int(user_text)
+      user["character_age"] = age
+      save_state(DB)
+      age_note = (
+          "Для персонажа младше 18 лет разрешены только полностью одетые, "
+          "несексуальные образы."
+          if age < 18 else
+          "Персонаж указан как взрослый."
+      )
+      await update.message.reply_text(
+          f"✅ Возраст персонажа установлен: {age} лет.\n{age_note}",
+          reply_markup=main_keyboard(update),
       )
       return
     if awaiting == "support_new" and not is_admin(update):
@@ -1938,7 +1981,22 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
   try:
     if model_id == "cloudflare-flux-1-schnell":
-      generated_image = await _call_cloudflare_flux(client, user_text)
+      character_age = user.get("character_age")
+      flux_prompt = user_text
+      if isinstance(character_age, int) and 1 <= character_age <= 99:
+        if character_age < 18:
+          age_context = (
+              f"Fictional character age: {character_age}. "
+              "This must be a strictly non-sexual, fully clothed depiction "
+              "of a minor, with an age-appropriate outfit and pose."
+          )
+        else:
+          age_context = (
+              f"Depict a fictional adult character, age {character_age}. "
+              "Keep the depiction non-explicit."
+          )
+        flux_prompt = f"{age_context}\n\nUser's image description: {user_text}"
+      generated_image = await _call_cloudflare_flux(client, flux_prompt)
       answer_text, images, used_fallback = "🎨 Готово! Изображение создано с помощью FLUX.1 Schnell.", [generated_image], None
     else:
       answer_text, images, used_fallback = await ask_gemini(
@@ -1986,9 +2044,21 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
   except Exception as e:
     print("Ошибка API:", type(e).__name__, e)
-    await update.message.reply_text(
-        f"⚠️ Ошибка при запросе к {model_label} ({type(e).__name__})."
-    )
+    error_text = str(e).lower()
+    if "8007" in error_text or "nsfw content" in error_text or "input prompt contains nsfw" in error_text:
+      await update.message.reply_text(
+          "⚠️ Не удалось создать изображение.\n\n"
+          "Запрос содержит контент сексуального характера или материалы 18+, "
+          "которые не разрешены для генерации.\n\n"
+          "Измени описание: выбери нейтральную одежду, безопасную позу "
+          "и несексуальный сюжет.\n\n"
+          "Подписка не изменилась."
+      )
+    else:
+      await update.message.reply_text(
+          f"⚠️ Не удалось выполнить запрос к {model_label}. "
+          "Попробуй изменить запрос или повторить позже."
+      )
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
