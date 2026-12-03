@@ -135,6 +135,8 @@ _rate_limit_lock = threading.Lock()
 BACKUP_INTERVAL_SECONDS = 24 * 60 * 60
 BACKUP_RETENTION_DAYS = 7
 SUBSCRIPTION_REMINDER_INTERVAL_SECONDS = 6 * 60 * 60
+# Serialize image generations to protect API capacity and keep the queue predictable.
+_IMAGE_GENERATION_LOCK = asyncio.Lock()
 TELEGRAM_BACKUP_ENABLED = os.getenv("BOT_BACKUP_TO_TELEGRAM", "").strip().lower() in ("1", "true", "yes", "on")
 
 # Ключ AES-256-GCM задаётся в Railway как BOT_STATE_ENCRYPTION_KEY:
@@ -829,6 +831,7 @@ def build_admin_stats() -> dict:
       for info in users.values()
       if isinstance(info.get("image_feedback"), dict)
   )
+  image_stats = DB.get("image_generation_stats", {})
   return {
       "users": len(users), "active": active,
       "expired": expired, "no_sub": len(users) - active - expired,
@@ -837,6 +840,10 @@ def build_admin_stats() -> dict:
       "top_models": top_models, "promos": len(DB.get("promos", {})),
       "image_feedback_up": image_feedback_up,
       "image_feedback_down": image_feedback_down,
+      "image_jobs": int(image_stats.get("jobs", 0)),
+      "image_generated": int(image_stats.get("generated", 0)),
+      "image_failed": int(image_stats.get("failed", 0)),
+      "image_queued": int(image_stats.get("queued_jobs", 0)),
   }
 
 def admin_inline_keyboard() -> InlineKeyboardMarkup:
@@ -1930,7 +1937,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       return
     status = await context.bot.send_message(
         chat_id=query.message.chat_id,
-        text="🔁 Повторяю генерацию по сохранённому промпту…",
+        text="🔍 Проверяю промпт и готовлю повторную генерацию…",
     )
     try:
       repeat_age = item.get("character_age")
@@ -1963,7 +1970,14 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"{block_reason or 'Измени исходное описание и попробуй снова.'}"
         )
         return
-      generated = await _call_cloudflare_flux(get_http_client(context), prepared_prompt)
+      generated_images, failed_variants, was_queued = await _generate_flux_variants(
+          get_http_client(context), prepared_prompt, 1, status, saved_style or "none"
+      )
+      if not generated_images:
+        await status.edit_text("⚠️ Не удалось получить изображение. Попробуй ещё раз позже.")
+        return
+      await status.edit_text("📤 Отправляю готовое изображение в чат…")
+      generated = generated_images[0]
       image_file = io.BytesIO(generated)
       image_file.name = "neurokhram_repeat.png"
       repeated_image_id = uuid.uuid4().hex
@@ -1992,10 +2006,16 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "prompt": prompt[:900],
             "model": item.get("model", "FLUX.1 Schnell · Cloudflare"),
             "character_age": repeat_age,
+            "style": saved_style,
             "at": dt.datetime.now(dt.timezone.utc).isoformat(),
         })
         user["image_history"] = history[-20:]
         save_state(DB)
+      if failed_variants:
+        await context.bot.send_message(
+            chat_id=query.message.chat_id,
+            text="⚠️ Изображение отправлено, но один из вариантов не удалось создать."
+        )
       await status.delete()
     except Exception as exc:
       print("Ошибка повторной генерации:", type(exc).__name__, exc)
@@ -2410,6 +2430,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           f"📈 За 24 часа: {stats['requests_24h']} · за 7 дней: {stats['requests_7d']}\n"
           f"⭐ Получено звёзд Telegram: {stats['stars']}\n"
           f"🖼 Оценки генераций: 👍 {stats['image_feedback_up']} · 👎 {stats['image_feedback_down']}\n"
+          f"🎨 Генерации: {stats['image_generated']} готово · {stats['image_failed']} ошибок · {stats['image_queued']} в очереди\n"
           f"🎟 Промокодов: {stats['promos']}\n"
           f"🤖 Популярные модели: {top_model_text}\n"
           f"🕒 Обновлено: {dt.datetime.now(dt.timezone.utc).strftime('%d.%m.%Y %H:%M UTC')}"
@@ -2695,6 +2716,41 @@ async def _call_cloudflare_flux(
   except (ValueError, TypeError, AttributeError):
     pass
   raise RuntimeError("Cloudflare API вернул ответ без изображения.")
+
+
+async def _generate_flux_variants(
+    client: httpx.AsyncClient, prompt: str, count: int, status_message,
+    style_key: str = "none",
+) -> tuple[list[bytes], int, bool]:
+  """Run image requests one at a time; retain successful variants on partial failure."""
+  requested = max(1, min(3, int(count)))
+  queued = _IMAGE_GENERATION_LOCK.locked()
+  if queued:
+    await status_message.edit_text(
+        "⏳ Запрос поставлен в очередь генерации. Не закрывай чат — я сообщу, когда начну."
+    )
+  generated: list[bytes] = []
+  failures = 0
+  async with _IMAGE_GENERATION_LOCK:
+    for index in range(requested):
+      await status_message.edit_text(
+          f"🎨 Генерирую изображения…\n\nВариант {index + 1} из {requested}."
+      )
+      try:
+        generated.append(await _call_cloudflare_flux(client, prompt))
+      except Exception as exc:
+        failures += 1
+        print(f"Ошибка варианта FLUX {index + 1}/{requested}:", type(exc).__name__)
+  stats = DB.setdefault("image_generation_stats", {})
+  stats["requested"] = int(stats.get("requested", 0)) + requested
+  stats["generated"] = int(stats.get("generated", 0)) + len(generated)
+  stats["failed"] = int(stats.get("failed", 0)) + failures
+  stats["jobs"] = int(stats.get("jobs", 0)) + 1
+  stats["queued_jobs"] = int(stats.get("queued_jobs", 0)) + int(queued)
+  styles = stats.setdefault("styles", {})
+  styles[style_key] = int(styles.get(style_key, 0)) + 1
+  save_state(DB)
+  return generated, failures, queued
 
 
 async def _call_gemini_once(
@@ -3208,6 +3264,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
   try:
     if model_id == "cloudflare-flux-1-schnell":
+      generation_status = await update.message.reply_text(
+          "🔍 Проверяю описание и подготавливаю запрос для генерации…"
+      )
       character_age = user.get("character_age")
       flux_prompt = user_text
       if isinstance(character_age, int) and 1 <= character_age <= 99:
@@ -3234,6 +3293,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if user.get("history") and user["history"][-1].get("role") == "user":
           user["history"].pop()
           save_state(DB)
+        try:
+          await generation_status.delete()
+        except Exception:
+          pass
         await update.message.reply_text(
             "⛔ Этот запрос нельзя отправить в генерацию.\n\n"
             f"{block_reason or 'Измени описание и попробуй снова.'}\n\n"
@@ -3241,9 +3304,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
       variant_count = max(1, min(3, int(user.get("image_variants", 1))))
-      images = []
-      for _variant_index in range(variant_count):
-        images.append(await _call_cloudflare_flux(client, prepared_prompt))
+      await generation_status.edit_text(
+          f"✅ Проверка пройдена. Запускаю генерацию {variant_count} вариант(а/ов)…"
+      )
+      images, failed_variants, was_queued = await _generate_flux_variants(
+          client, prepared_prompt, variant_count, generation_status,
+          user.get("image_style", "none")
+      )
       image_done = {
           "ru": "🎨 Готово! Изображение создано с помощью FLUX.1 Schnell.",
           "en": "🎨 Done! Image created with FLUX.1 Schnell.",
@@ -3254,6 +3321,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       answer_text, images, used_fallback = image_done.get(
           user.get("language", "ru"), image_done["ru"]
       ), images, None
+      if not images:
+        answer_text = "⚠️ Не удалось создать ни одного изображения. Попробуй ещё раз позже."
+      elif failed_variants:
+        answer_text += f"\n\n⚠️ Удалось создать {len(images)} из {variant_count} вариантов."
     else:
       model_history = [dict(item) for item in user["history"]]
       if model_history and model_history[-1].get("role") == "user":
@@ -3290,11 +3361,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user["history"].append({"role": "model", "content": history_entry})
     user["history"] = user["history"][-MAX_HISTORY:]
     save_state(DB)
+    if images and model_id == "cloudflare-flux-1-schnell":
+      await generation_status.edit_text(
+          f"📤 Отправляю готовые изображения…\n\nУспешно создано: {len(images)}."
+      )
+    delivery_failures = 0
     for img_bytes in images:
       bio = io.BytesIO(img_bytes)
       bio.name = "neurokhram_flux.png"
       generated_image_id = uuid.uuid4().hex
-      sent_photo = await update.message.reply_photo(
+      try:
+        sent_photo = await update.message.reply_photo(
           photo=bio,
           reply_markup=InlineKeyboardMarkup([
               [
@@ -3307,7 +3384,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
               [InlineKeyboardButton("🗑 Удалить из истории", callback_data=f"history:delete:{generated_image_id}")],
               [InlineKeyboardButton("🖼 Мои генерации", callback_data="history:back")],
           ]),
-      )
+        )
+      except Exception as send_exc:
+        delivery_failures += 1
+        print("Не удалось отправить сгенерированное изображение:", type(send_exc).__name__)
+        continue
       if sent_photo.photo:
         user["image_generations"] = int(user.get("image_generations", 0)) + 1
         sync_achievements(user)
@@ -3323,6 +3404,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         })
         user["image_history"] = image_entries[-20:]
         save_state(DB)
+    if model_id == "cloudflare-flux-1-schnell" and 'generation_status' in locals():
+      try:
+        await generation_status.delete()
+      except Exception:
+        pass
+    if delivery_failures:
+      await update.message.reply_text(
+          f"⚠️ Не удалось доставить в чат изображений: {delivery_failures}. Остальные результаты сохранены в истории."
+      )
     if answer_text or not images:
       final_text = answer_text or "Модель не вернула текст или изображение."
       for i in range(0, len(final_text), 4000):
