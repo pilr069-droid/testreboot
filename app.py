@@ -551,7 +551,7 @@ def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
       [KeyboardButton("⭐ Избранные промпты")],
       [KeyboardButton("⭐ Тарифы"), KeyboardButton("🎟 Промокод")],
       [KeyboardButton("👤 Профиль"), KeyboardButton("📋 Модели API")],
-      [KeyboardButton("🎁 Пригласить друга")],
+      [KeyboardButton("🎁 Пригласить друга"), KeyboardButton("🎁 Ежедневный бонус")],
       [KeyboardButton("📄 Документы")],
       [KeyboardButton("🆘 Поддержка")],
   ]
@@ -843,6 +843,46 @@ async def show_generation_history(update: Update, context: ContextTypes.DEFAULT_
       f"Сохранено изображений: {len(entries)} из 20.\n"
       "Выбери изображение, чтобы открыть его снова.",
       reply_markup=InlineKeyboardMarkup(buttons),
+  )
+
+
+async def claim_daily_bonus(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  if is_blocked_user(update):
+    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  if user.get("lifetime_access"):
+    await update.message.reply_text(
+        "♾️ У тебя уже бессрочная подписка — ежедневный бонус не требуется.",
+        reply_markup=main_keyboard(update),
+    )
+    return
+
+  now = dt.datetime.now(dt.timezone.utc)
+  last_claim = parse_dt(user.get("last_daily_bonus_at"))
+  if last_claim:
+    next_claim = last_claim + dt.timedelta(hours=24)
+    if now < next_claim:
+      remaining = next_claim - now
+      hours = int((remaining.total_seconds() + 3599) // 3600)
+      minutes = int((remaining.total_seconds() % 3600 + 59) // 60)
+      await update.message.reply_text(
+          "🎁 Ты уже забрал сегодняшний бонус!\n"
+          f"Следующий можно получить примерно через {hours} ч. {minutes} мин.",
+          reply_markup=main_keyboard(update),
+      )
+      return
+
+  user["last_daily_bonus_at"] = now.isoformat()
+  until = grant_days(user, 1)
+  save_state(DB)
+  await update.message.reply_text(
+      "🎉 Ежедневный бонус получен!\n\n"
+      "На баланс подписки начислен **+1 день**. "
+      f"Новый срок действия: {until.strftime('%d.%m.%Y %H:%M UTC')}.\n\n"
+      "Возвращайся через 24 часа за следующим бонусом 💜",
+      parse_mode="Markdown",
+      reply_markup=main_keyboard(update),
   )
 
 
@@ -2328,7 +2368,7 @@ MENU_BUTTONS = {
     "👤 Профиль": show_profile,
     "🆘 Поддержка": show_support,
     "📋 Модели API": list_available_models,
-    "🎁 Пригласить друга": show_referral,
+    "🎁 Пригласить друга": show_referral,\n    "🎁 Ежедневный бонус": claim_daily_bonus,
     "✨ Улучшить промпт": prompt_enhancer_start,
     "🖼 Мои генерации": show_generation_history,
     "⭐ Избранные промпты": show_favorites,
@@ -2962,7 +3002,7 @@ def main():
   app.add_handler(CommandHandler("privacy", show_privacy))
   app.add_handler(CommandHandler("terms", show_terms))
   app.add_handler(CommandHandler("documents", show_documents))
-  app.add_handler(CommandHandler("referral", show_referral))
+  app.add_handler(CommandHandler("referral", show_referral))\n  app.add_handler(CommandHandler("bonus", claim_daily_bonus))
   app.add_handler(CommandHandler("model", choose_model))
   app.add_handler(CommandHandler("clear", clear_history))
   app.add_handler(CommandHandler("admin", show_admin_panel))
