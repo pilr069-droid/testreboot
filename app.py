@@ -3796,6 +3796,26 @@ async def _admin_user_action_api(request: web.Request) -> web.Response:
     _record_web_admin_action(f"grant_{days}_days", target_id)
     return web.json_response({"ok": True, "subscription": format_sub_status(info), "sub_until": until.isoformat()})
 
+  if action == "remove_days":
+    try:
+      days = int(payload.get("days", 0))
+    except (TypeError, ValueError):
+      days = 0
+    if not 1 <= days <= 3650:
+      return web.json_response({"error": "days_must_be_1_to_3650"}, status=400)
+    if info.get("lifetime_access"):
+      return web.json_response({"error": "user_has_lifetime"}, status=409)
+    current = parse_dt(info.get("sub_until"))
+    now = dt.datetime.now(dt.timezone.utc)
+    if current and current > now:
+      new_until = current - dt.timedelta(days=days)
+      info["sub_until"] = new_until.isoformat() if new_until > now else None
+    else:
+      info["sub_until"] = None
+    save_state(DB)
+    _record_web_admin_action(f"remove_{days}_days", target_id)
+    return web.json_response({"ok": True, "subscription": format_sub_status(info)})
+
   if action == "grant_lifetime":
     info["lifetime_access"] = True
     info["sub_until"] = None
