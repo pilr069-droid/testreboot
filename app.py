@@ -221,6 +221,18 @@ def save_state(state: dict) -> None:
     temp_path.replace(STATE_PATH)
 
 
+def parse_dt(iso_str: str | None) -> dt.datetime | None:
+  if not iso_str:
+    return None
+  try:
+    parsed = dt.datetime.fromisoformat(iso_str)
+    if parsed.tzinfo is None:
+      return parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed
+  except Exception:
+    return None
+
+
 def _cleanup_expired_request_logs() -> int:
   logs = DB.get("request_logs", [])
   if not isinstance(logs, list):
@@ -428,18 +440,6 @@ def get_user(user_id: int, username: str | None = None) -> dict:
   u.setdefault("requests_count", 0)
   u.setdefault("trial_used", False)
   return u
-
-
-def parse_dt(iso_str: str | None) -> dt.datetime | None:
-  if not iso_str:
-    return None
-  try:
-    parsed = dt.datetime.fromisoformat(iso_str)
-    if parsed.tzinfo is None:
-      return parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed
-  except Exception:
-    return None
 
 
 def has_active_sub(user: dict) -> bool:
