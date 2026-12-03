@@ -41,6 +41,7 @@ _volume_path = (
     os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
     or os.getenv("RENDER_DISK_MOUNT_PATH", "").strip()
 )
+_USING_PERSISTENT_VOLUME = bool(_state_override or _volume_path)
 if _state_override:
   STATE_PATH = Path(_state_override)
 elif _volume_path:
@@ -88,9 +89,17 @@ USER_REQUEST_LIMIT = 6
 USER_REQUEST_WINDOW = 60
 GLOBAL_REQUEST_LIMIT = 60
 GLOBAL_REQUEST_WINDOW = 60
+USER_UPDATE_LIMIT = 30
+USER_UPDATE_WINDOW = 60
+GLOBAL_UPDATE_LIMIT = 300
+GLOBAL_UPDATE_WINDOW = 60
 _user_request_times: dict[int, deque] = {}
 _global_request_times: deque = deque()
+_user_update_times: dict[int, deque] = {}
+_global_update_times: deque = deque()
 _rate_limit_lock = threading.Lock()
+BACKUP_INTERVAL_SECONDS = 24 * 60 * 60
+BACKUP_RETENTION_DAYS = 7
 
 # Ключ AES-256-GCM задаётся в Railway как BOT_STATE_ENCRYPTION_KEY:
 # Base64 от ровно 32 случайных байт. Ключ нельзя хранить в GitHub.
@@ -193,24 +202,89 @@ def save_state(state: dict) -> None:
     temp_path.replace(STATE_PATH)
 
 
+def _cleanup_expired_request_logs() -> int:
+  logs = DB.get("request_logs", [])
+  if not isinstance(logs, list):
+    DB["request_logs"] = []
+    return 0
+  now = dt.datetime.now(dt.timezone.utc)
+  cutoff = now - dt.timedelta(days=30)
+  before = len(logs)
+  logs[:] = [
+      item for item in logs
+      if isinstance(item, dict)
+      and (parse_dt(item.get("at")) or now) >= cutoff
+  ]
+  return before - len(logs)
+
+
+def _create_encrypted_backup() -> bool:
+  """Copy the already AES-GCM-encrypted state file and rotate old backups."""
+  if _STATE_ENCRYPTION_KEY is None or not STATE_PATH.exists():
+    return False
+  try:
+    raw = STATE_PATH.read_bytes()
+    if not raw.startswith(_STATE_ENCRYPTION_PREFIX):
+      print("Резервная копия пропущена: файл состояния не зашифрован.")
+      return False
+    backup_dir = STATE_PATH.parent / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
+    target = backup_dir / f"bot_state-{stamp}.enc"
+    temp = target.with_suffix(".tmp")
+    with temp.open("wb") as stream:
+      stream.write(raw)
+      stream.flush()
+      os.fsync(stream.fileno())
+    temp.replace(target)
+    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=BACKUP_RETENTION_DAYS)
+    for old in backup_dir.glob("bot_state-*.enc"):
+      try:
+        if dt.datetime.fromtimestamp(old.stat().st_mtime, dt.timezone.utc) < cutoff:
+          old.unlink()
+      except OSError as exc:
+        print("Не удалось удалить старую резервную копию:", type(exc).__name__)
+    return True
+  except Exception as exc:
+    print("Ошибка резервного копирования:", type(exc).__name__)
+    return False
+
+
+def _backup_loop() -> None:
+  while True:
+    _create_encrypted_backup()
+    threading.Event().wait(BACKUP_INTERVAL_SECONDS)
+
+
 DB = load_state()
+_expired_logs = _cleanup_expired_request_logs()
+if _expired_logs:
+  save_state(DB)
+  print(f"Очищено старых записей журнала: {_expired_logs}")
 if _STATE_ENCRYPTION_KEY is None:
   print("ПРЕДУПРЕЖДЕНИЕ: BOT_STATE_ENCRYPTION_KEY не задан; bot_state.json не зашифрован.")
 else:
   # Сразу мигрируем существующий открытый JSON при запуске с ключом.
   save_state(DB)
   print("Шифрование файла состояния AES-256-GCM включено; состояние сохранено.")
+  if _create_encrypted_backup():
+    print("Создана зашифрованная резервная копия состояния.")
+  threading.Thread(target=_backup_loop, name="state-backups", daemon=True).start()
+if not _USING_PERSISTENT_VOLUME:
+  print("КРИТИЧЕСКОЕ ПРЕДУПРЕЖДЕНИЕ: постоянный том не обнаружен; данные в /app могут пропасть при пересоздании VM.")
+if ADMIN_ID is None:
+  print("ПРЕДУПРЕЖДЕНИЕ БЕЗОПАСНОСТИ: ADMIN_ID не задан; доступ администратора использует username и менее защищён.")
 
 
 def is_admin(update: Update) -> bool:
   user = update.effective_user
   if not user:
     return False
-  if ADMIN_ID is not None and user.id == ADMIN_ID:
-    return True
-  if user.username and user.username.strip().lower() == ADMIN_USERNAME:
-    return True
-  return False
+  # Numeric Telegram ID is the strong identity check. Username remains a
+  # compatibility fallback until ADMIN_ID is configured in the host.
+  if ADMIN_ID is not None:
+    return user.id == ADMIN_ID
+  return bool(user.username and user.username.strip().lower() == ADMIN_USERNAME)
 
 
 def allow_ai_request(user_id: int, is_admin_user: bool = False) -> tuple[bool, int]:
@@ -238,6 +312,33 @@ def allow_ai_request(user_id: int, is_admin_user: bool = False) -> tuple[bool, i
       ]
       for uid in stale_ids[:5000]:
         _user_request_times.pop(uid, None)
+    return True, 0
+
+
+def allow_inbound_update(user_id: int, is_admin_user: bool = False) -> tuple[bool, int]:
+  """Limit message/callback spam separately from expensive AI requests."""
+  if is_admin_user:
+    return True, 0
+  now = dt.datetime.now(dt.timezone.utc).timestamp()
+  with _rate_limit_lock:
+    user_times = _user_update_times.setdefault(user_id, deque())
+    while user_times and now - user_times[0] >= USER_UPDATE_WINDOW:
+      user_times.popleft()
+    while _global_update_times and now - _global_update_times[0] >= GLOBAL_UPDATE_WINDOW:
+      _global_update_times.popleft()
+    if len(user_times) >= USER_UPDATE_LIMIT:
+      return False, max(1, int(USER_UPDATE_WINDOW - (now - user_times[0])))
+    if len(_global_update_times) >= GLOBAL_UPDATE_LIMIT:
+      return False, max(1, int(GLOBAL_UPDATE_WINDOW - (now - _global_update_times[0])))
+    user_times.append(now)
+    _global_update_times.append(now)
+    if len(_user_update_times) > 10000:
+      stale_ids = [
+          uid for uid, stamps in _user_update_times.items()
+          if not stamps or now - stamps[-1] >= USER_UPDATE_WINDOW
+      ]
+      for uid in stale_ids[:5000]:
+        _user_update_times.pop(uid, None)
     return True, 0
 
 
@@ -689,9 +790,25 @@ async def show_admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
   query = update.callback_query
-  await query.answer()
   data = query.data or ""
+  allowed, retry_after = allow_inbound_update(query.from_user.id, is_admin(update))
+  if not allowed:
+    await query.answer(
+        f"Слишком много действий. Повтори через {retry_after} сек.",
+        show_alert=True,
+    )
+    return
+  await query.answer()
   user = get_user(query.from_user.id, query.from_user.username)
+  if data.startswith("adm:"):
+    audit = DB.setdefault("admin_audit", [])
+    audit.append({
+        "at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "admin_id": str(query.from_user.id),
+        "action": data[:120],
+    })
+    del audit[:-500]
+    save_state(DB)
   if user.get("blocked") and not is_admin(update):
     await query.edit_message_text("⛔ Доступ к Нейрохраму ограничен.")
     return
@@ -946,6 +1063,9 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           f"{telegram_status}\n{gemini_status}\n"
           f"💾 Файл данных: {'есть' if state_exists else 'ещё не создан'} "
           f"({state_size} байт)\n"
+          f"🔐 Шифрование: {'AES-256-GCM включено' if _STATE_ENCRYPTION_KEY is not None else 'ВЫКЛЮЧЕНО'}\n"
+          f"📦 Постоянный том: {'путь задан' if _USING_PERSISTENT_VOLUME else 'НЕ ОБНАРУЖЕН'}\n"
+          f"🗄 Зашифрованных бэкапов: {len(list((STATE_PATH.parent / 'backups').glob('bot_state-*.enc')))}\n"
           f"📁 Путь: {STATE_PATH}\n"
           f"👥 Пользователей в базе: {len(DB.get('users', {}))}\n"
           f"🎟 Промокодов: {len(DB.get('promos', {}))}\n"
@@ -1180,6 +1300,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return
   user_id = update.effective_user.id
   user_text = update.message.text.strip()
+  allowed, retry_after = allow_inbound_update(user_id, is_admin(update))
+  if not allowed:
+    await update.message.reply_text(
+        f"⏳ Слишком много действий. Повтори через {retry_after} сек."
+    )
+    return
   if len(user_text) > MAX_MESSAGE_CHARS:
     await update.message.reply_text(
         f"⚠️ Сообщение слишком длинное. Максимум {MAX_MESSAGE_CHARS} символов."
