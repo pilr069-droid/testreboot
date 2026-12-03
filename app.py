@@ -125,6 +125,7 @@ _global_update_times: deque = deque()
 _rate_limit_lock = threading.Lock()
 BACKUP_INTERVAL_SECONDS = 24 * 60 * 60
 BACKUP_RETENTION_DAYS = 7
+SUBSCRIPTION_REMINDER_INTERVAL_SECONDS = 6 * 60 * 60
 TELEGRAM_BACKUP_ENABLED = os.getenv("BOT_BACKUP_TO_TELEGRAM", "").strip().lower() in ("1", "true", "yes", "on")
 
 # Ключ AES-256-GCM задаётся в Railway как BOT_STATE_ENCRYPTION_KEY:
@@ -2688,6 +2689,79 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
   print(f"Необработанная ошибка: {type(err).__name__}: {err}")
 
 
+def _subscription_reminder_message(kind: str, until: dt.datetime, language: str) -> str:
+  expiry = until.strftime("%d.%m.%Y %H:%M UTC")
+  messages = {
+      "3d": {
+          "ru": f"⏳ Напоминание: твоя подписка на Нейрохрам закончится примерно через 3 дня.\n\nДата окончания: {expiry}\n\nПродли её заранее, чтобы не потерять доступ.",
+          "en": f"⏳ Reminder: your Neurokhram subscription expires in about 3 days.\n\nExpiry: {expiry}\n\nRenew in advance to keep access.",
+          "be": f"⏳ Нагадванне: твая падпіска на Нейрахрам скончыцца прыкладна праз 3 дні.\n\nДата заканчэння: {expiry}\n\nПадоўжы яе загадзя, каб захаваць доступ.",
+          "uk": f"⏳ Нагадування: твоя підписка на Нейрохрам закінчиться приблизно через 3 дні.\n\nДата завершення: {expiry}\n\nПродовж її заздалегідь, щоб не втратити доступ.",
+          "de": f"⏳ Erinnerung: Dein Neurokhram-Abonnement läuft in etwa 3 Tagen ab.\n\nAblaufdatum: {expiry}\n\nVerlängere es rechtzeitig, um den Zugriff zu behalten.",
+      },
+      "1d": {
+          "ru": f"⚠️ Твоя подписка на Нейрохрам закончится примерно через 24 часа.\n\nДата окончания: {expiry}\n\nЕсли хочешь продолжить пользоваться ботом, продли подписку заранее.",
+          "en": f"⚠️ Your Neurokhram subscription expires in about 24 hours.\n\nExpiry: {expiry}\n\nRenew in advance if you want to keep using the bot.",
+          "be": f"⚠️ Твая падпіска на Нейрахрам скончыцца прыкладна праз 24 гадзіны.\n\nДата заканчэння: {expiry}\n\nКалі хочаш працягваць карыстацца ботам, падоўжы падпіску загадзя.",
+          "uk": f"⚠️ Твоя підписка на Нейрохрам закінчиться приблизно через 24 години.\n\nДата завершення: {expiry}\n\nЯкщо хочеш і далі користуватися ботом, продовж підписку заздалегідь.",
+          "de": f"⚠️ Dein Neurokhram-Abonnement läuft in etwa 24 Stunden ab.\n\nAblaufdatum: {expiry}\n\nVerlängere es rechtzeitig, wenn du den Bot weiter nutzen möchtest.",
+      },
+      "expired": {
+          "ru": "🔒 Срок подписки на Нейрохрам закончился. Чтобы снова пользоваться ИИ, выбери тариф в меню «⭐ Тарифы».",
+          "en": "🔒 Your Neurokhram subscription has expired. To use the AI again, choose a plan from the “⭐ Plans” menu.",
+          "be": "🔒 Тэрмін падпіскі на Нейрахрам скончыўся. Каб зноў карыстацца ІІ, выберы тарыф у меню «⭐ Тарыфы».",
+          "uk": "🔒 Термін підписки на Нейрохрам завершився. Щоб знову користуватися ШІ, обери тариф у меню «⭐ Тарифи».",
+          "de": "🔒 Dein Neurokhram-Abonnement ist abgelaufen. Wähle im Menü „⭐ Tarife“ einen Tarif, um die KI wieder zu nutzen.",
+      },
+  }
+  return messages.get(kind, {}).get(language, messages[kind]["ru"])
+
+
+async def _subscription_reminder_loop(application: Application) -> None:
+  """Send each expiry notice once for the current subscription end timestamp."""
+  while True:
+    try:
+      now = dt.datetime.now(dt.timezone.utc)
+      changed = False
+      for user_id, user in list(DB.get("users", {}).items()):
+        if not isinstance(user, dict) or user.get("blocked") or user.get("lifetime_access"):
+          continue
+        until = parse_dt(user.get("sub_until"))
+        if until is None:
+          continue
+        remaining = (until - now).total_seconds()
+        if remaining <= 0:
+          kind = "expired"
+        elif remaining <= 24 * 60 * 60:
+          kind = "1d"
+        elif remaining <= 3 * 24 * 60 * 60:
+          kind = "3d"
+        else:
+          continue
+
+        expiry_key = until.isoformat()
+        notices = user.setdefault("subscription_notices", {})
+        if notices.get(kind) == expiry_key:
+          continue
+        try:
+          await application.bot.send_message(
+              chat_id=int(user_id),
+              text=_subscription_reminder_message(
+                  kind, until, user.get("language", "ru")
+              ),
+          )
+        except Exception as exc:
+          print("Не удалось отправить уведомление о подписке:", type(exc).__name__)
+          continue
+        notices[kind] = expiry_key
+        changed = True
+      if changed:
+        save_state(DB)
+    except Exception as exc:
+      print("Ошибка цикла напоминаний о подписке:", type(exc).__name__)
+    await asyncio.sleep(SUBSCRIPTION_REMINDER_INTERVAL_SECONDS)
+
+
 async def post_init(application: Application):
   application.bot_data["http_client"] = httpx.AsyncClient(
       timeout=REQUEST_TIMEOUT
@@ -2697,6 +2771,11 @@ async def post_init(application: Application):
     print(f"Подключено к Telegram как @{me.username}")
   except Exception as e:
     print(f"Предупреждение при get_me: {type(e).__name__}: {e}")
+  application.create_task(
+      _subscription_reminder_loop(application),
+      name="subscription-expiry-reminders",
+  )
+  print("Напоминания об окончании подписки включены (проверка каждые 6 часов).")
   if TELEGRAM_BACKUP_ENABLED:
     if _STATE_ENCRYPTION_KEY is None or ADMIN_ID is None:
       print("Telegram-бэкапы включены, но отсутствует BOT_STATE_ENCRYPTION_KEY или ADMIN_ID.")
