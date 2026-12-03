@@ -1938,7 +1938,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       saved_style = item.get("style")
       if saved_style in IMAGE_STYLES and IMAGE_STYLES[saved_style][1]:
         repeat_prompt = (
-            f"Requested visual style: {IMAGE_STYLES[saved_style][1]}\\n\\n"
+            f"Requested visual style: {IMAGE_STYLES[saved_style][1]}\n\n"
             f"User description: {repeat_prompt}"
         )
       if isinstance(repeat_age, int) and 1 <= repeat_age <= 99:
