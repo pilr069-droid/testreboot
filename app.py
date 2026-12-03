@@ -545,15 +545,15 @@ def create_admin_stats_image(stats: dict) -> io.BytesIO:
   draw.rounded_rectangle((48, 42, 1032, 112), radius=22, fill=(27, 38, 72))
   draw.rounded_rectangle((48, 42, 58, 112), radius=5, fill=(128, 104, 255))
   draw.text((82, 54), "NEUROKHRAM", font=title_font, fill=(245, 247, 255))
-  draw.text((84, 116), "ПАНЕЛЬ СТАТИСТИКИ", font=subtitle_font, fill=(164, 176, 210))
+  draw.text((84, 116), "ADMIN STATISTICS", font=subtitle_font, fill=(164, 176, 210))
 
   cards = [
-      ("ПОЛЬЗОВАТЕЛИ", stats.get("users", 0), (111, 130, 255)),
-      ("АКТИВНЫЕ ПОДПИСКИ", stats.get("active", 0), (77, 205, 166)),
-      ("ВСЕГО AI-ЗАПРОСОВ", stats.get("requests", 0), (255, 190, 92)),
-      ("ЗАПРОСЫ ЗА 24 ЧАСА", stats.get("requests_24h", 0), (98, 184, 255)),
-      ("ЗАПРОСЫ ЗА 7 ДНЕЙ", stats.get("requests_7d", 0), (196, 132, 255)),
-      ("ПОЛУЧЕНО STARS", stats.get("stars", 0), (255, 215, 105)),
+      ("USERS", stats.get("users", 0), (111, 130, 255)),
+      ("ACTIVE SUBSCRIPTIONS", stats.get("active", 0), (77, 205, 166)),
+      ("TOTAL AI REQUESTS", stats.get("requests", 0), (255, 190, 92)),
+      ("REQUESTS / 24H", stats.get("requests_24h", 0), (98, 184, 255)),
+      ("REQUESTS / 7 DAYS", stats.get("requests_7d", 0), (196, 132, 255)),
+      ("STARS EARNED", stats.get("stars", 0), (255, 215, 105)),
   ]
   positions = [(48, 166), (385, 166), (722, 166), (48, 318), (385, 318), (722, 318)]
   for (label, value, accent), (x, y) in zip(cards, positions):
@@ -562,10 +562,10 @@ def create_admin_stats_image(stats: dict) -> io.BytesIO:
     draw.text((x + 42, y + 22), label, font=label_font, fill=(172, 184, 215))
     draw.text((x + 42, y + 59), f"{int(value):,}".replace(",", " "), font=value_font, fill=(250, 251, 255))
 
-  draw.text((52, 488), "ПОПУЛЯРНЫЕ МОДЕЛИ", font=subtitle_font, fill=(229, 234, 250))
+  draw.text((52, 488), "POPULAR MODELS", font=subtitle_font, fill=(229, 234, 250))
   top_models = stats.get("top_models", [])
   if not top_models:
-    draw.text((54, 535), "Пока нет данных о запросах", font=label_font, fill=(165, 177, 207))
+    draw.text((54, 535), "No request data yet", font=label_font, fill=(165, 177, 207))
   else:
     max_count = max(1, max(count for _, count in top_models))
     for index, (name, count) in enumerate(top_models[:4]):
