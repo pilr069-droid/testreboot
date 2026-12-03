@@ -446,6 +446,7 @@ def get_user(user_id: int, username: str | None = None) -> dict:
     u["model"] = DEFAULT_MODEL
   u.setdefault("history", [])
   u.setdefault("image_history", [])
+  u.setdefault("favorite_prompts", [])
   u.setdefault("sub_until", None)
   u.setdefault("awaiting", None)
   u.setdefault("requests_count", 0)
@@ -547,6 +548,7 @@ def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
       [KeyboardButton("🤖 Модель"), KeyboardButton("🧹 Очистить память")],
       [KeyboardButton("✨ Улучшить промпт")],
       [KeyboardButton("🖼 Мои генерации")],
+      [KeyboardButton("⭐ Избранные промпты")],
       [KeyboardButton("⭐ Тарифы"), KeyboardButton("🎟 Промокод")],
       [KeyboardButton("👤 Профиль"), KeyboardButton("📋 Модели API")],
       [KeyboardButton("🎁 Пригласить друга")],
@@ -789,6 +791,30 @@ async def prompt_enhancer_start(update: Update, context: ContextTypes.DEFAULT_TY
       "✨ Напиши идею изображения обычными словами. Я превращу её в подробный промпт, "
       "сохранив возраст, внешность, одежду и задумку.\n\n"
       "Для отмены напиши «отмена»."
+  )
+
+
+def favorite_prompts_keyboard(entries: list[dict]) -> InlineKeyboardMarkup:
+  buttons = [[InlineKeyboardButton("➕ Добавить промпт", callback_data="favorite:add")]]
+  for index in range(len(entries) - 1, max(-1, len(entries) - 11), -1):
+    item = entries[index]
+    title = str(item.get("title") or item.get("prompt", "Промпт")).replace("\n", " ")
+    title = title[:32] + ("…" if len(title) > 32 else "")
+    buttons.append([InlineKeyboardButton(
+        f"⭐ {index + 1}. {title}",
+        callback_data=f"favorite:view:{index}",
+    )])
+  return InlineKeyboardMarkup(buttons)
+
+
+async def show_favorites(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  entries = user.get("favorite_prompts", [])
+  await update.message.reply_text(
+      f"⭐ ИЗБРАННЫЕ ПРОМПТЫ\n\n"
+      f"Сохранено: {len(entries)} из 20.\n"
+      "Выбери промпт или добавь новый.",
+      reply_markup=favorite_prompts_keyboard(entries),
   )
 
 
@@ -1433,6 +1459,59 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     save_state(DB)
   if user.get("blocked") and not is_admin(update):
     await query.edit_message_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
+
+  if data == "favorite:add":
+    user["awaiting"] = "favorite_add"
+    save_state(DB)
+    await query.edit_message_text(
+        "⭐ Отправь промпт, который нужно сохранить. "
+        "Можно добавить короткое название в начале отдельной строкой.\n\n"
+        "Для отмены напиши «отмена»."
+    )
+    return
+
+  if data == "favorite:list":
+    entries = user.get("favorite_prompts", [])
+    await query.edit_message_text(
+        f"⭐ ИЗБРАННЫЕ ПРОМПТЫ\n\nСохранено: {len(entries)} из 20.",
+        reply_markup=favorite_prompts_keyboard(entries),
+    )
+    return
+
+  if data.startswith("favorite:view:"):
+    raw_index = data.rsplit(":", 1)[1]
+    entries = user.get("favorite_prompts", [])
+    if not raw_index.isdigit() or int(raw_index) >= len(entries):
+      await query.edit_message_text("Промпт не найден. Открой избранное заново.")
+      return
+    index = int(raw_index)
+    item = entries[index]
+    prompt = str(item.get("prompt", ""))
+    title = str(item.get("title") or f"Промпт #{index + 1}")
+    await query.edit_message_text(
+        f"⭐ {title}\n\n{prompt[:3500]}",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🗑 Удалить", callback_data=f"favorite:delete:{index}")],
+            [InlineKeyboardButton("⬅️ К избранному", callback_data="favorite:list")],
+        ]),
+    )
+    return
+
+  if data.startswith("favorite:delete:"):
+    raw_index = data.rsplit(":", 1)[1]
+    entries = user.get("favorite_prompts", [])
+    if not raw_index.isdigit() or int(raw_index) >= len(entries):
+      await query.edit_message_text("Промпт уже удалён или не найден.")
+      return
+    removed = entries.pop(int(raw_index))
+    save_state(DB)
+    await query.edit_message_text(
+        f"🗑 Удалено: {str(removed.get('title') or 'избранный промпт')[:80]}",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("⬅️ К избранному", callback_data="favorite:list")
+        ]]),
+    )
     return
 
   if data.startswith("history:view:"):
@@ -2252,6 +2331,7 @@ MENU_BUTTONS = {
     "🎁 Пригласить друга": show_referral,
     "✨ Улучшить промпт": prompt_enhancer_start,
     "🖼 Мои генерации": show_generation_history,
+    "⭐ Избранные промпты": show_favorites,
     "📄 Документы": show_documents,
     "🛠 Админ-панель": show_admin_panel,
 }
@@ -2314,6 +2394,36 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       )
       await update.message.reply_text(
           f"✅ Возраст персонажа установлен: {age} лет.\n{age_note}",
+          reply_markup=main_keyboard(update),
+      )
+      return
+    if awaiting == "favorite_add":
+      if not user_text.strip():
+        await update.message.reply_text("Промпт пустой. Отправь текст или напиши «отмена».")
+        return
+      entries = user.setdefault("favorite_prompts", [])
+      if len(entries) >= 20:
+        await update.message.reply_text(
+            "⚠️ В избранном уже 20 промптов. Удали один из старых, чтобы добавить новый.",
+            reply_markup=main_keyboard(update),
+        )
+        return
+      title = f"Промпт #{len(entries) + 1}"
+      prompt = user_text.strip()
+      if "\n" in prompt:
+        first_line, rest = prompt.split("\n", 1)
+        if len(first_line.strip()) <= 40 and rest.strip():
+          title = first_line.strip()
+          prompt = rest.strip()
+      entries.append({
+          "title": title[:60],
+          "prompt": prompt[:3500],
+          "at": dt.datetime.now(dt.timezone.utc).isoformat(),
+      })
+      user["favorite_prompts"] = entries[-20:]
+      save_state(DB)
+      await update.message.reply_text(
+          f"⭐ Сохранено в избранное: {title}",
           reply_markup=main_keyboard(update),
       )
       return
