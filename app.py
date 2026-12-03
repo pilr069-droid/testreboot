@@ -3864,7 +3864,7 @@ async def _admin_restart_api(request: web.Request) -> web.Response:
   _record_web_admin_action("process_restart")
   def restart_process() -> None:
     print("Получена команда администратора на перезапуск процесса.")
-    os.execv(sys.executable, [sys.executable] + sys.argv)
+    os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())])
   threading.Timer(1.5, restart_process).start()
   return web.json_response({
       "ok": True,
