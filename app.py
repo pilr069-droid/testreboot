@@ -1811,7 +1811,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         date_label = stamp.astimezone().strftime("%d.%m %H:%M") if stamp else "без даты"
         buttons.append([InlineKeyboardButton(
             f"🖼 {date_label} · {str(item.get('model', 'Модель'))[:22]}",
-            callback_data=f"history:view:{index}",
+            callback_data=f"history:view:{item['id']}",
         )])
       await context.bot.send_message(
           chat_id=query.message.chat_id,
@@ -1952,12 +1952,12 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
           photo=image_file,
           reply_markup=InlineKeyboardMarkup([
               [
-                  InlineKeyboardButton("👍", callback_data="history:rate:up:{repeated_image_id}"),
-                  InlineKeyboardButton("👎", callback_data="history:rate:down:{repeated_image_id}"),
+                  InlineKeyboardButton("👍", callback_data=f"history:rate:up:{repeated_image_id}"),
+                  InlineKeyboardButton("👎", callback_data=f"history:rate:down:{repeated_image_id}"),
               ],
-              [InlineKeyboardButton("📋 Показать промпт", callback_data="history:prompt:{repeated_image_id}")],
-              [InlineKeyboardButton("⭐ Сохранить промпт", callback_data="history:save:{repeated_image_id}")],
-              [InlineKeyboardButton("🔁 Повторить ещё раз", callback_data="history:repeat:{repeated_image_id}")],
+              [InlineKeyboardButton("📋 Показать промпт", callback_data=f"history:prompt:{repeated_image_id}")],
+              [InlineKeyboardButton("⭐ Сохранить промпт", callback_data=f"history:save:{repeated_image_id}")],
+              [InlineKeyboardButton("🔁 Повторить ещё раз", callback_data=f"history:repeat:{repeated_image_id}")],
               [InlineKeyboardButton("⬅️ К моим генерациям", callback_data="history:back")],
           ]),
       )
@@ -3203,13 +3203,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
           photo=bio,
           reply_markup=InlineKeyboardMarkup([
               [
-                  InlineKeyboardButton("👍", callback_data="history:rate:up:{repeated_image_id}"),
-                  InlineKeyboardButton("👎", callback_data="history:rate:down:{repeated_image_id}"),
+                  InlineKeyboardButton("👍", callback_data=f"history:rate:up:{generated_image_id}"),
+                  InlineKeyboardButton("👎", callback_data=f"history:rate:down:{generated_image_id}"),
               ],
-              [InlineKeyboardButton("📋 Показать промпт", callback_data="history:prompt:{repeated_image_id}")],
-              [InlineKeyboardButton("⭐ Сохранить промпт", callback_data="history:save:{repeated_image_id}")],
-              [InlineKeyboardButton("🔁 Повторить генерацию", callback_data="history:repeat:{repeated_image_id}")],
-              [InlineKeyboardButton("🗑 Удалить из истории", callback_data="history:delete:{generated_image_id}")],
+              [InlineKeyboardButton("📋 Показать промпт", callback_data=f"history:prompt:{generated_image_id}")],
+              [InlineKeyboardButton("⭐ Сохранить промпт", callback_data=f"history:save:{generated_image_id}")],
+              [InlineKeyboardButton("🔁 Повторить генерацию", callback_data=f"history:repeat:{generated_image_id}")],
+              [InlineKeyboardButton("🗑 Удалить из истории", callback_data=f"history:delete:{generated_image_id}")],
               [InlineKeyboardButton("🖼 Мои генерации", callback_data="history:back")],
           ]),
       )
