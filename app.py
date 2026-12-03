@@ -9,6 +9,7 @@ import sys
 import hmac
 from pathlib import Path
 import threading
+import time
 import uuid
 from aiohttp import web
 from dotenv import load_dotenv
@@ -4146,13 +4147,84 @@ async def _admin_payments_api(request: web.Request) -> web.Response:
                             "stars_total": sum(int(x.get("stars", 0) or 0) for x in rows)})
 
 
+_SERVER_CPU_SAMPLE = None
+_SERVER_PROCESS_CPU_SAMPLE = None
+_SERVER_STARTED_MONOTONIC = time.monotonic()
+
+
+def _read_server_resources() -> dict:
+  global _SERVER_CPU_SAMPLE, _SERVER_PROCESS_CPU_SAMPLE
+  result = {
+      "cpu_percent": None,
+      "process_cpu_percent": None,
+      "memory_total_mb": None,
+      "memory_used_mb": None,
+      "memory_percent": None,
+      "process_memory_mb": None,
+      "disk_total_gb": None,
+      "disk_used_gb": None,
+      "disk_percent": None,
+      "uptime_seconds": int(time.monotonic() - _SERVER_STARTED_MONOTONIC),
+      "cpu_cores": os.cpu_count() or 1,
+  }
+  try:
+    with open("/proc/stat", "r", encoding="utf-8") as file:
+      cpu_line = file.readline().split()
+    values = [int(value) for value in cpu_line[1:]]
+    idle = values[3] + (values[4] if len(values) > 4 else 0)
+    total = sum(values)
+    if _SERVER_CPU_SAMPLE:
+      old_total, old_idle = _SERVER_CPU_SAMPLE
+      delta_total, delta_idle = total - old_total, idle - old_idle
+      if delta_total > 0:
+        result["cpu_percent"] = round(max(0, min(100, (delta_total - delta_idle) / delta_total * 100)), 1)
+    _SERVER_CPU_SAMPLE = (total, idle)
+  except (OSError, ValueError, IndexError):
+    pass
+  try:
+    meminfo = {}
+    with open("/proc/meminfo", "r", encoding="utf-8") as file:
+      for line in file:
+        key, raw = line.split(":", 1)
+        if key in {"MemTotal", "MemAvailable"}:
+          meminfo[key] = int(raw.strip().split()[0])
+    total_kb = meminfo["MemTotal"]
+    available_kb = meminfo["MemAvailable"]
+    used_kb = max(0, total_kb - available_kb)
+    result["memory_total_mb"] = round(total_kb / 1024, 1)
+    result["memory_used_mb"] = round(used_kb / 1024, 1)
+    result["memory_percent"] = round(used_kb / total_kb * 100, 1) if total_kb else None
+  except (OSError, ValueError, KeyError, IndexError):
+    pass
+  try:
+    with open("/proc/self/status", "r", encoding="utf-8") as file:
+      for line in file:
+        if line.startswith("VmRSS:"):
+          result["process_memory_mb"] = round(int(line.split()[1]) / 1024, 1)
+          break
+  except (OSError, ValueError, IndexError):
+    pass
+  try:
+    usage = os.statvfs(str(STATE_PATH.parent))
+    total_bytes = usage.f_blocks * usage.f_frsize
+    free_bytes = usage.f_bavail * usage.f_frsize
+    used_bytes = max(0, total_bytes - free_bytes)
+    result["disk_total_gb"] = round(total_bytes / (1024 ** 3), 2)
+    result["disk_used_gb"] = round(used_bytes / (1024 ** 3), 2)
+    result["disk_percent"] = round(used_bytes / total_bytes * 100, 1) if total_bytes else None
+  except (OSError, AttributeError):
+    pass
+  return result
+
+
 async def _admin_system_api(request: web.Request) -> web.Response:
   if not _admin_web_authorized(request):
     return web.json_response({"error": "unauthorized"}, status=401)
   backups = list((STATE_PATH.parent / "backups").glob("bot_state-*.enc"))
   return web.json_response({
       "ok": True,
-      "uptime_note": "Процесс работает; точное время запуска не сохраняется.",
+      "resources": _read_server_resources(),
+      "uptime_note": "Время работы процесса с момента запуска текущего контейнера.",
       "state_exists": STATE_PATH.exists(),
       "state_bytes": STATE_PATH.stat().st_size if STATE_PATH.exists() else 0,
       "backup_count": len(backups),
