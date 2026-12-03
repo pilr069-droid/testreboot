@@ -2442,17 +2442,26 @@ async def _prepare_flux_prompt_openrouter(
       "Preserve the user's intended image faithfully. Translate the final prompt "
       "into clear, concise English suitable for text-to-image generation. "
       "Preserve all specified ages, height, appearance, clothing, pose, setting, "
-      "composition and style. Never change a minor's age to 18+, never remove "
-      "details to disguise a prohibited request, and never turn a blocked request "
-      "into an allowed one by rewriting it. "
+      "composition, style, and every meaningful detail in the user's request. "
+      "Never change a minor's age to 18+, never remove details to disguise a "
+      "prohibited request, and never turn a blocked request into an allowed one "
+      "by rewriting it. "
+      "For allowed prompts, improve clarity and visual coherence using concrete "
+      "details about composition, lighting, perspective, textures, materials, "
+      "and background only when consistent with the user's intent. Prefer natural "
+      "anatomy, realistic proportions, coherent hands and fingers, and physically "
+      "plausible materials when the requested style is realistic. Do not add a "
+      "photorealistic style if another style was requested. Do not invent height, "
+      "age, body traits, accessories, objects, or scene elements that the user "
+      "did not specify. Avoid contradictory instructions, repetitive adjectives, "
+      "and vague quality buzzwords. "
       "ALLOW ordinary, non-sexual, age-appropriate depictions of minors, including "
       "ordinary clothing, fashion, skirts, opaque stockings, and neutral poses. "
       "BLOCK any sexualized depiction of a minor or a person who appears under 18, "
       "including erotic framing, sexual acts, nudity, fetishization or suggestive poses. "
-      "If age or intent is ambiguous, choose block. Also block explicit sexual acts "
-      "or explicit nudity. Adult non-explicit artistic portraits may be allowed. "
-      "If a human character is described and no height is specified, add "
-      "approximately 155 cm as a neutral default. Do not invent other details. "
+      "If age or intent is ambiguous in a sexual context, choose block. Also block "
+      "explicit sexual acts or explicit nudity. Adult non-explicit artistic portraits "
+      "may be allowed. "
       "If blocked, set decision to block, leave prompt empty, and explain briefly "
       "in Russian. If allowed, set decision to allow and put only the final image "
       "prompt in prompt. Output valid JSON only."
@@ -2601,7 +2610,7 @@ async def _call_cloudflare_flux(
   response = await client.post(
       url,
       headers={"Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}"},
-      json={"prompt": prompt[:2048], "steps": 4},
+      json={"prompt": prompt[:2048], "steps": 8},
       timeout=180.0,
   )
   if response.is_error:
