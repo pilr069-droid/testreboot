@@ -87,6 +87,8 @@ MODELS = {
 }
 
 DEFAULT_MODEL = "flash"
+PRIVACY_POLICY_URL = "https://telegra.ph/Politika-konfidencialnosti-servisa-Nejrohram-12-03"
+USER_AGREEMENT_URL = "https://telegra.ph/Polzovatelskoe-soglashenie-servisa-Nejrohram-12-03"
 FALLBACK_MODELS = [
     "gemini-3.1-flash-lite",
     "gemini-3.1-flash-lite-preview",
@@ -468,6 +470,7 @@ def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
       [KeyboardButton("🤖 Модель"), KeyboardButton("🧹 Очистить память")],
       [KeyboardButton("⭐ Тарифы"), KeyboardButton("🎟 Промокод")],
       [KeyboardButton("👤 Профиль"), KeyboardButton("📋 Модели API")],
+      [KeyboardButton("📄 Документы")],
       [KeyboardButton("🆘 Поддержка")],
   ]
   if is_admin(update):
@@ -547,7 +550,37 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
       "🔒 Для контроля качества и безопасности запросы и ответы сохраняются в журнале. "
       "Доступ к журналу есть только у администрации."
   )
+  text += (
+      "\\n\\n📄 Документы сервиса:\\n"
+      f"Политика конфиденциальности: {PRIVACY_POLICY_URL}\\n"
+      f"Пользовательское соглашение: {USER_AGREEMENT_URL}"
+  )
   await update.message.reply_text(text, reply_markup=main_keyboard(update))
+
+
+async def show_documents(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  keyboard = InlineKeyboardMarkup([
+      [InlineKeyboardButton("🔒 Политика конфиденциальности", url=PRIVACY_POLICY_URL)],
+      [InlineKeyboardButton("📜 Пользовательское соглашение", url=USER_AGREEMENT_URL)],
+  ])
+  await update.message.reply_text(
+      "📄 Документы сервиса «Нейрохрам». Выбери документ:",
+      reply_markup=keyboard,
+  )
+
+
+async def show_privacy(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  keyboard = InlineKeyboardMarkup([
+      [InlineKeyboardButton("🔒 Открыть политику конфиденциальности", url=PRIVACY_POLICY_URL)]
+  ])
+  await update.message.reply_text("Политика конфиденциальности «Нейрохрам»:", reply_markup=keyboard)
+
+
+async def show_terms(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  keyboard = InlineKeyboardMarkup([
+      [InlineKeyboardButton("📜 Открыть пользовательское соглашение", url=USER_AGREEMENT_URL)]
+  ])
+  await update.message.reply_text("Пользовательское соглашение «Нейрохрам»:", reply_markup=keyboard)
 
 
 async def manual_backup(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1371,6 +1404,7 @@ MENU_BUTTONS = {
     "👤 Профиль": show_profile,
     "🆘 Поддержка": show_support,
     "📋 Модели API": list_available_models,
+    "📄 Документы": show_documents,
     "🛠 Админ-панель": show_admin_panel,
 }
 
@@ -1762,6 +1796,9 @@ def main():
   )
   app.add_error_handler(error_handler)
   app.add_handler(CommandHandler("start", start))
+  app.add_handler(CommandHandler("privacy", show_privacy))
+  app.add_handler(CommandHandler("terms", show_terms))
+  app.add_handler(CommandHandler("documents", show_documents))
   app.add_handler(CommandHandler("model", choose_model))
   app.add_handler(CommandHandler("clear", clear_history))
   app.add_handler(CommandHandler("admin", show_admin_panel))
