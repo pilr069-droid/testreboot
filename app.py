@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import threading
+import uuid
 from aiohttp import web
 from dotenv import load_dotenv
 from PIL import Image, ImageDraw, ImageFont
@@ -924,9 +925,34 @@ async def show_favorites(update: Update, context: ContextTypes.DEFAULT_TYPE):
   )
 
 
+def ensure_image_history_ids(user: dict) -> list:
+  entries = user.setdefault("image_history", [])
+  changed = False
+  for item in entries:
+    if isinstance(item, dict) and not item.get("id"):
+      item["id"] = uuid.uuid4().hex
+      changed = True
+  if changed:
+    save_state(DB)
+  return entries
+
+
+def find_image_history_index(user: dict, reference: str) -> int:
+  entries = ensure_image_history_ids(user)
+  for index, item in enumerate(entries):
+    if isinstance(item, dict) and item.get("id") == reference:
+      return index
+  # Compatibility with older inline keyboards.
+  if reference.isdigit():
+    index = int(reference)
+    if 0 <= index < len(entries):
+      return index
+  return -1
+
+
 async def show_generation_history(update: Update, context: ContextTypes.DEFAULT_TYPE):
   user = get_user(update.effective_user.id, update.effective_user.username)
-  entries = user.get("image_history", [])
+  entries = ensure_image_history_ids(user)
   if not entries:
     await update.message.reply_text(
         "🖼 Здесь будут храниться твои последние генерации. "
@@ -942,7 +968,7 @@ async def show_generation_history(update: Update, context: ContextTypes.DEFAULT_
     model_label = str(item.get("model", "Модель"))[:22]
     buttons.append([InlineKeyboardButton(
         f"🖼 {date_label} · {model_label}",
-        callback_data=f"history:view:{index}",
+        callback_data=f"history:view:{item['id']}",
     )])
   await update.message.reply_text(
       f"🖼 ТВОИ ГЕНЕРАЦИИ\n\n"
@@ -1676,11 +1702,13 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
   if data.startswith("history:view:"):
     raw_index = data.rsplit(":", 1)[1]
-    entries = user.get("image_history", [])
-    if not raw_index.isdigit() or int(raw_index) >= len(entries):
+    entries = ensure_image_history_ids(user)
+    view_index = find_image_history_index(user, raw_index)
+    if view_index < 0:
       await query.edit_message_text("Эта запись уже недоступна. Открой историю генераций заново.")
       return
-    item = entries[int(raw_index)]
+    item = entries[view_index]
+    entry_id = item["id"]
     file_id = item.get("file_id")
     if not file_id:
       await query.edit_message_text("Файл этой генерации больше недоступен.")
@@ -1701,13 +1729,13 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         caption=caption[:1024],
         reply_markup=InlineKeyboardMarkup([
             [
-                InlineKeyboardButton(("👍 Выбрано" if rating == 1 else "👍"), callback_data=f"history:rate:up:{int(raw_index)}"),
-                InlineKeyboardButton(("👎 Выбрано" if rating == -1 else "👎"), callback_data=f"history:rate:down:{int(raw_index)}"),
+                InlineKeyboardButton(("👍 Выбрано" if rating == 1 else "👍"), callback_data=f"history:rate:up:{entry_id}"),
+                InlineKeyboardButton(("👎 Выбрано" if rating == -1 else "👎"), callback_data=f"history:rate:down:{entry_id}"),
             ],
-            [InlineKeyboardButton("📋 Показать промпт", callback_data=f"history:prompt:{int(raw_index)}")],
-            [InlineKeyboardButton("⭐ Сохранить промпт", callback_data=f"history:save:{int(raw_index)}")],
-            [InlineKeyboardButton("🔁 Повторить генерацию", callback_data=f"history:repeat:{int(raw_index)}")],
-            [InlineKeyboardButton("🗑 Удалить из истории", callback_data=f"history:delete:{int(raw_index)}")],
+            [InlineKeyboardButton("📋 Показать промпт", callback_data=f"history:prompt:{entry_id}")],
+            [InlineKeyboardButton("⭐ Сохранить промпт", callback_data=f"history:save:{entry_id}")],
+            [InlineKeyboardButton("🔁 Повторить генерацию", callback_data=f"history:repeat:{entry_id}")],
+            [InlineKeyboardButton("🗑 Удалить из истории", callback_data=f"history:delete:{entry_id}")],
             [InlineKeyboardButton("⬅️ К моим генерациям", callback_data="history:back")],
         ]),
     )
@@ -1715,8 +1743,8 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
   if data.startswith("history:save:"):
     raw_index = data.rsplit(":", 1)[1]
-    entries = user.get("image_history", [])
-    save_index = len(entries) - 1 if raw_index == "last" else (int(raw_index) if raw_index.isdigit() else -1)
+    entries = ensure_image_history_ids(user)
+    save_index = find_image_history_index(user, raw_index)
     if save_index < 0 or save_index >= len(entries):
       await context.bot.send_message(
           chat_id=query.message.chat_id,
@@ -1760,8 +1788,8 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
   if data.startswith("history:delete:"):
     raw_index = data.rsplit(":", 1)[1]
-    entries = user.get("image_history", [])
-    delete_index = len(entries) - 1 if raw_index == "last" else (int(raw_index) if raw_index.isdigit() else -1)
+    entries = ensure_image_history_ids(user)
+    delete_index = find_image_history_index(user, raw_index)
     if delete_index < 0 or delete_index >= len(entries):
       await context.bot.send_message(
           chat_id=query.message.chat_id,
@@ -1794,8 +1822,8 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
   if data.startswith("history:prompt:"):
     raw_index = data.rsplit(":", 1)[1]
-    entries = user.get("image_history", [])
-    prompt_index = len(entries) - 1 if raw_index == "last" else (int(raw_index) if raw_index.isdigit() else -1)
+    entries = ensure_image_history_ids(user)
+    prompt_index = find_image_history_index(user, raw_index)
     if prompt_index < 0 or prompt_index >= len(entries):
       await context.bot.send_message(
           chat_id=query.message.chat_id,
@@ -1813,8 +1841,8 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     parts = data.split(":")
     if len(parts) != 4 or parts[2] not in ("up", "down"):
       return
-    entries = user.get("image_history", [])
-    index = len(entries) - 1 if parts[3] == "last" else (int(parts[3]) if parts[3].isdigit() else -1)
+    entries = ensure_image_history_ids(user)
+    index = find_image_history_index(user, parts[3])
     if index < 0 or index >= len(entries):
       await context.bot.send_message(
           chat_id=query.message.chat_id,
@@ -1850,13 +1878,8 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
   if data.startswith("history:repeat:"):
     raw_index = data.rsplit(":", 1)[1]
-    entries = user.get("image_history", [])
-    if raw_index == "last":
-      repeat_index = len(entries) - 1
-    elif raw_index.isdigit():
-      repeat_index = int(raw_index)
-    else:
-      repeat_index = -1
+    entries = ensure_image_history_ids(user)
+    repeat_index = find_image_history_index(user, raw_index)
     if repeat_index < 0 or repeat_index >= len(entries):
       await context.bot.send_message(
           chat_id=query.message.chat_id,
@@ -1923,17 +1946,18 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       generated = await _call_cloudflare_flux(get_http_client(context), prepared_prompt)
       image_file = io.BytesIO(generated)
       image_file.name = "neurokhram_repeat.png"
+      repeated_image_id = uuid.uuid4().hex
       sent = await context.bot.send_photo(
           chat_id=query.message.chat_id,
           photo=image_file,
           reply_markup=InlineKeyboardMarkup([
               [
-                  InlineKeyboardButton("👍", callback_data="history:rate:up:last"),
-                  InlineKeyboardButton("👎", callback_data="history:rate:down:last"),
+                  InlineKeyboardButton("👍", callback_data="history:rate:up:{repeated_image_id}"),
+                  InlineKeyboardButton("👎", callback_data="history:rate:down:{repeated_image_id}"),
               ],
-              [InlineKeyboardButton("📋 Показать промпт", callback_data="history:prompt:last")],
-              [InlineKeyboardButton("⭐ Сохранить промпт", callback_data="history:save:last")],
-              [InlineKeyboardButton("🔁 Повторить ещё раз", callback_data="history:repeat:last")],
+              [InlineKeyboardButton("📋 Показать промпт", callback_data="history:prompt:{repeated_image_id}")],
+              [InlineKeyboardButton("⭐ Сохранить промпт", callback_data="history:save:{repeated_image_id}")],
+              [InlineKeyboardButton("🔁 Повторить ещё раз", callback_data="history:repeat:{repeated_image_id}")],
               [InlineKeyboardButton("⬅️ К моим генерациям", callback_data="history:back")],
           ]),
       )
@@ -1943,6 +1967,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         sync_achievements(user)
         history = user.setdefault("image_history", [])
         history.append({
+            "id": repeated_image_id,
             "file_id": sent.photo[-1].file_id,
             "prompt": prompt[:900],
             "model": item.get("model", "FLUX.1 Schnell · Cloudflare"),
@@ -3173,17 +3198,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for img_bytes in images:
       bio = io.BytesIO(img_bytes)
       bio.name = "neurokhram_flux.png"
+      generated_image_id = uuid.uuid4().hex
       sent_photo = await update.message.reply_photo(
           photo=bio,
           reply_markup=InlineKeyboardMarkup([
               [
-                  InlineKeyboardButton("👍", callback_data="history:rate:up:last"),
-                  InlineKeyboardButton("👎", callback_data="history:rate:down:last"),
+                  InlineKeyboardButton("👍", callback_data="history:rate:up:{repeated_image_id}"),
+                  InlineKeyboardButton("👎", callback_data="history:rate:down:{repeated_image_id}"),
               ],
-              [InlineKeyboardButton("📋 Показать промпт", callback_data="history:prompt:last")],
-              [InlineKeyboardButton("⭐ Сохранить промпт", callback_data="history:save:last")],
-              [InlineKeyboardButton("🔁 Повторить генерацию", callback_data="history:repeat:last")],
-              [InlineKeyboardButton("🗑 Удалить из истории", callback_data="history:delete:last")],
+              [InlineKeyboardButton("📋 Показать промпт", callback_data="history:prompt:{repeated_image_id}")],
+              [InlineKeyboardButton("⭐ Сохранить промпт", callback_data="history:save:{repeated_image_id}")],
+              [InlineKeyboardButton("🔁 Повторить генерацию", callback_data="history:repeat:{repeated_image_id}")],
+              [InlineKeyboardButton("🗑 Удалить из истории", callback_data="history:delete:{generated_image_id}")],
               [InlineKeyboardButton("🖼 Мои генерации", callback_data="history:back")],
           ]),
       )
@@ -3192,6 +3218,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         sync_achievements(user)
         image_entries = user.setdefault("image_history", [])
         image_entries.append({
+            "id": generated_image_id,
             "file_id": sent_photo.photo[-1].file_id,
             "prompt": user_text[:900],
             "model": model_label,
