@@ -1552,6 +1552,18 @@ async def successful_payment_handler(
     processed.append(charge_id)
     del processed[:-5000]
   user["stars_spent"] = int(user.get("stars_spent", 0)) + int(sp.total_amount)
+  payment_rows = DB.setdefault("payment_history", [])
+  payment_rows.append({
+      "at": dt.datetime.now(dt.timezone.utc).isoformat(),
+      "user_id": str(update.effective_user.id),
+      "username": str(update.effective_user.username or ""),
+      "plan": plan_key,
+      "plan_title": str(plan.get("title") or plan_key),
+      "stars": int(sp.total_amount),
+      "currency": str(sp.currency),
+      "charge_id": str(charge_id or ""),
+  })
+  del payment_rows[:-1000]
   user["paid_purchases"] = int(user.get("paid_purchases", 0)) + 1
   sync_achievements(user)
   DB["total_stars"] = int(DB.get("total_stars", 0)) + int(sp.total_amount)
@@ -3661,7 +3673,19 @@ async def _health_handler(request: web.Request) -> web.Response:
   return web.Response(text="OK", headers={"Cache-Control": "no-store"})
 
 
-async def _dashboard_handler(request: web.Request) -> web.Response:
+async def _mascot_image_handler(request: web.Request) -> web.Response:
+  asset_path = BASE_DIR / "assets" / "mascot.webp.b64"
+  if not asset_path.exists():
+    return web.Response(status=404, text="Not found")
+  try:
+    image_bytes = base64.b64decode(asset_path.read_text(encoding="ascii"))
+  except Exception:
+    return web.Response(status=500, text="Asset unavailable")
+  return web.Response(body=image_bytes, content_type="image/webp",
+                      headers={"Cache-Control": "public, max-age=86400"})
+
+
+def _dashboard_handler(request: web.Request) -> web.Response:
   dashboard_path = BASE_DIR / "dashboard.html"
   if not dashboard_path.exists():
     return web.Response(text="Панель ещё не установлена.", status=503)
@@ -3918,6 +3942,132 @@ async def _admin_users_api(request: web.Request) -> web.Response:
   return web.json_response({"users": rows[:100], "total_matches": len(rows)})
 
 
+
+async def _admin_promos_api(request: web.Request) -> web.Response:
+  if not _admin_web_authorized(request):
+    return web.json_response({"error": "unauthorized"}, status=401)
+  promos = DB.setdefault("promos", {})
+  if request.method == "GET":
+    rows = []
+    for code, info in promos.items():
+      if not isinstance(info, dict):
+        continue
+      rows.append({
+          "code": str(code),
+          "days": int(info.get("days", 0) or 0),
+          "max_uses": info.get("max_uses"),
+          "used": len(info.get("used_by", [])),
+          "active": bool(info.get("active", True)),
+      })
+    rows.sort(key=lambda row: row["code"])
+    return web.json_response({"promos": rows})
+  if request.method == "POST":
+    try:
+      payload = await request.json()
+    except Exception:
+      return web.json_response({"error": "invalid_json"}, status=400)
+    if not isinstance(payload, dict):
+      return web.json_response({"error": "invalid_payload"}, status=400)
+    code = str(payload.get("code", "")).strip().upper()
+    try:
+      days = int(payload.get("days", 0))
+      max_uses = int(payload.get("max_uses", 0))
+    except (TypeError, ValueError):
+      return web.json_response({"error": "invalid_numbers"}, status=400)
+    import re
+    if not re.fullmatch(r"[A-Z0-9_-]{3,24}", code):
+      return web.json_response({"error": "code_format_3_to_24"}, status=400)
+    if not 1 <= days <= 3650 or not 1 <= max_uses <= 100000:
+      return web.json_response({"error": "days_or_limit_out_of_range"}, status=400)
+    if code in promos:
+      return web.json_response({"error": "promo_exists"}, status=409)
+    promos[code] = {"days": days, "max_uses": max_uses, "used_by": [], "active": True}
+    save_state(DB)
+    _record_web_admin_action(f"create_promo_{code}")
+    return web.json_response({"ok": True, "code": code})
+  return web.json_response({"error": "method_not_allowed"}, status=405)
+
+
+async def _admin_promo_delete_api(request: web.Request) -> web.Response:
+  if not _admin_web_authorized(request):
+    return web.json_response({"error": "unauthorized"}, status=401)
+  code = request.match_info.get("code", "").upper()
+  if code not in DB.get("promos", {}):
+    return web.json_response({"error": "promo_not_found"}, status=404)
+  DB["promos"].pop(code, None)
+  save_state(DB)
+  _record_web_admin_action(f"delete_promo_{code}")
+  return web.json_response({"ok": True})
+
+
+async def _admin_tickets_api(request: web.Request) -> web.Response:
+  if not _admin_web_authorized(request):
+    return web.json_response({"error": "unauthorized"}, status=401)
+  rows = []
+  for ticket_id, ticket in DB.get("tickets", {}).items():
+    if not isinstance(ticket, dict):
+      continue
+    messages = ticket.get("messages", [])
+    rows.append({
+        "id": str(ticket_id),
+        "user_id": str(ticket.get("user_id", "")),
+        "username": str(ticket.get("username") or ""),
+        "status": str(ticket.get("status") or "open"),
+        "created_at": str(ticket.get("created_at") or ticket.get("at") or ""),
+        "messages": [
+            {"from": str(m.get("from", "")), "text": str(m.get("text", ""))[:1200],
+             "at": str(m.get("at", ""))}
+            for m in messages[-8:] if isinstance(m, dict)
+        ] if isinstance(messages, list) else [],
+    })
+  rows.sort(key=lambda row: int(row["id"]) if row["id"].isdigit() else 0, reverse=True)
+  return web.json_response({"tickets": rows[:100]})
+
+
+async def _admin_ticket_close_api(request: web.Request) -> web.Response:
+  if not _admin_web_authorized(request):
+    return web.json_response({"error": "unauthorized"}, status=401)
+  ticket_id = request.match_info.get("ticket_id", "")
+  ticket = DB.get("tickets", {}).get(ticket_id)
+  if not isinstance(ticket, dict):
+    return web.json_response({"error": "ticket_not_found"}, status=404)
+  ticket["status"] = "closed"
+  ticket["closed_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+  save_state(DB)
+  _record_web_admin_action(f"close_ticket_{ticket_id}", str(ticket.get("user_id", "")))
+  return web.json_response({"ok": True})
+
+
+async def _admin_payments_api(request: web.Request) -> web.Response:
+  if not _admin_web_authorized(request):
+    return web.json_response({"error": "unauthorized"}, status=401)
+  rows = [
+      item for item in DB.get("payment_history", [])
+      if isinstance(item, dict)
+  ]
+  rows.sort(key=lambda item: str(item.get("at", "")), reverse=True)
+  return web.json_response({"payments": rows[:100], "total": len(rows),
+                            "stars_total": sum(int(x.get("stars", 0) or 0) for x in rows)})
+
+
+async def _admin_system_api(request: web.Request) -> web.Response:
+  if not _admin_web_authorized(request):
+    return web.json_response({"error": "unauthorized"}, status=401)
+  backups = list((STATE_PATH.parent / "backups").glob("bot_state-*.enc"))
+  return web.json_response({
+      "ok": True,
+      "uptime_note": "Процесс работает; точное время запуска не сохраняется.",
+      "state_exists": STATE_PATH.exists(),
+      "state_bytes": STATE_PATH.stat().st_size if STATE_PATH.exists() else 0,
+      "backup_count": len(backups),
+      "encrypted": _STATE_ENCRYPTION_KEY is not None,
+      "persistent_volume": _USING_PERSISTENT_VOLUME,
+      "port": int(os.environ.get("PORT", "10000")),
+      "models": [{"key": key, "name": value[0]} for key, value in MODELS.items()],
+      "plans": [{"key": key, "title": value["title"], "days": value["days"], "stars": value["stars"]} for key, value in PLANS.items()],
+  })
+
+
 def _start_background_web_server() -> None:
   port = int(os.environ.get("PORT", "10000"))
 
@@ -3932,6 +4082,13 @@ def _start_background_web_server() -> None:
       web_app.router.add_get("/health", _health_handler)
       web_app.router.add_get("/api/admin/overview", _admin_dashboard_api)
       web_app.router.add_get("/api/admin/users", _admin_users_api)
+      web_app.router.add_route("*", "/api/admin/promos", _admin_promos_api)
+      web_app.router.add_delete("/api/admin/promos/{code}", _admin_promo_delete_api)
+      web_app.router.add_get("/api/admin/tickets", _admin_tickets_api)
+      web_app.router.add_post("/api/admin/tickets/{ticket_id}/close", _admin_ticket_close_api)
+      web_app.router.add_get("/api/admin/payments", _admin_payments_api)
+      web_app.router.add_get("/api/admin/system", _admin_system_api)
+      web_app.router.add_get("/assets/mascot.webp", _mascot_image_handler)
       web_app.router.add_post("/api/admin/users/{user_id}/action", _admin_user_action_api)
       web_app.router.add_get("/api/admin/audit", _admin_audit_api)
       web_app.router.add_post("/api/admin/backup", _admin_backup_api)
