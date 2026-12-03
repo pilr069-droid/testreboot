@@ -447,6 +447,7 @@ def get_user(user_id: int, username: str | None = None) -> dict:
   u.setdefault("sub_until", None)
   u.setdefault("awaiting", None)
   u.setdefault("requests_count", 0)
+  u.setdefault("stars_spent", 0)
   u.setdefault("trial_used", False)
   u.setdefault("character_age", None)
   if u.get("language") not in LANGUAGES:
@@ -861,21 +862,90 @@ def profile_text(user: dict, telegram_user) -> str:
   open_tickets = sum(1 for ticket in ticket_counts if ticket.get("status") == "open")
   trial_status = "уже использована" if user.get("trial_used") else "доступна"
   username = f"@{telegram_user.username}" if telegram_user.username else "не указан"
+  created_at = parse_dt(user.get("created_at"))
+  created_text = created_at.strftime("%d.%m.%Y") if created_at else "не указана"
   return (
-      "👤 ЛИЧНЫЙ КАБИНЕТ НЕЙРОХРАМА\n"
-      "━━━━━━━━━━━━━━━━━━\n"
-      f"🙍 Аккаунт: {username}\n"
-      f"🆔 Telegram ID: {telegram_user.id}\n\n"
+      "💜 ЛИЧНЫЙ КАБИНЕТ • НЕЙРОХРАМ\n"
+      "━━━━━━━━━━━━━━━━━━━━\n"
+      f"👤 {username}  ·  ID {telegram_user.id}\n"
+      f"📅 В проекте с: {created_text}\n\n"
       f"{subscription_details}\n"
       f"🎁 Пробный период: {trial_status}\n\n"
-      f"🤖 Текущая модель: {model_label}\n"
-      f"⚡ Всего запросов: {int(user.get('requests_count', 0))}\n"
-      f"🧠 Контекст диалога: {len(user.get('history', []))}/{MAX_HISTORY}\n"
-      f"🎫 Обращения в поддержку: {len(ticket_counts)} "
-      f"(открытых: {open_tickets})\n"
-      "━━━━━━━━━━━━━━━━━━\n"
-      "Управляй подпиской и настройками с помощью кнопок ниже."
+      f"🤖 Модель: {model_label}\n"
+      f"⚡ Запросов всего: {int(user.get('requests_count', 0))}\n"
+      f"⭐ Потрачено Stars: {int(user.get('stars_spent', 0))}\n"
+      f"🧠 Контекст: {len(user.get('history', []))}/{MAX_HISTORY}\n"
+      f"🎫 Тикеты: {len(ticket_counts)} (открытых: {open_tickets})\n"
+      "━━━━━━━━━━━━━━━━━━━━"
   )
+
+
+def create_profile_card_image(user: dict, telegram_user) -> io.BytesIO:
+  """Создаёт фирменную фиолетовую иллюстрацию-карточку профиля."""
+  width, height = 1200, 675
+  image = Image.new("RGB", (width, height), (9, 6, 25))
+  draw = ImageDraw.Draw(image)
+  for y in range(height):
+    t = y / height
+    draw.line((0, y, width, y), fill=(int(10 + 15*t), int(5 + 5*t), int(28 + 35*t)))
+  draw.ellipse((650, -300, 1370, 420), fill=(37, 13, 87))
+  draw.ellipse((-330, 350, 420, 1050), fill=(28, 12, 72))
+  for i in range(34):
+    x = (i * 197 + 61) % width
+    y = (i * 113 + 29) % height
+    radius = 2 + (i % 3)
+    draw.ellipse((x-radius, y-radius, x+radius, y+radius), fill=(116, 75, 220))
+  # Орбитальные кольца и светящийся символ нейросети.
+  for box, color, line_width in [
+      ((720, 42, 1120, 442), (91, 48, 176), 3),
+      ((770, 92, 1070, 392), (150, 91, 255), 3),
+      ((815, 137, 1025, 347), (205, 166, 255), 2),
+  ]:
+    draw.ellipse(box, outline=color, width=line_width)
+  # Стилизованный мозг из симметричных неоновых долей.
+  lobes = [
+      (845, 160, 955, 285), (895, 125, 1010, 270),
+      (940, 145, 1050, 280), (820, 205, 930, 315),
+      (900, 215, 1010, 330), (965, 205, 1060, 305),
+  ]
+  for box in lobes:
+    draw.ellipse(box, fill=(56, 27, 111), outline=(190, 139, 255), width=4)
+  draw.line((940, 155, 940, 315), fill=(232, 210, 255), width=4)
+  for offset in (0, 28, 56):
+    draw.arc((850+offset, 175+offset//3, 940+offset, 270+offset//3), 35, 300, fill=(224, 194, 255), width=3)
+    draw.arc((940-offset, 175+offset//3, 1030-offset, 270+offset//3), 230, 140, fill=(224, 194, 255), width=3)
+  # Шрифты уже входят в репозиторий для русскоязычной статистики.
+  font_dir = BASE_DIR / "fonts"
+  regular_data = base64.b64decode((font_dir / "DejaVuSans.ttf.b64").read_text(encoding="ascii"))
+  bold_data = base64.b64decode((font_dir / "DejaVuSans-Bold.ttf.b64").read_text(encoding="ascii"))
+  def font(data, size):
+    return ImageFont.truetype(io.BytesIO(data), size=size)
+  title_font = font(bold_data, 48)
+  subtitle_font = font(regular_data, 22)
+  label_font = font(bold_data, 18)
+  value_font = font(bold_data, 38)
+  draw.text((64, 58), "НЕЙРОХРАМ", font=title_font, fill=(250, 245, 255))
+  draw.text((68, 120), "ЛИЧНЫЙ КАБИНЕТ", font=subtitle_font, fill=(193, 164, 245))
+  draw.rounded_rectangle((64, 175, 580, 220), radius=20, fill=(39, 20, 77), outline=(111, 73, 185), width=2)
+  status = "ПОДПИСКА АКТИВНА" if has_active_sub(user) else "ДОСТУП ПО ТАРИФУ"
+  draw.text((88, 186), f"✦  {status}", font=label_font, fill=(218, 192, 255))
+  model_label = MODELS.get(user.get("model", DEFAULT_MODEL), MODELS[DEFAULT_MODEL])[0]
+  cards = [
+      ("ЗАПРОСЫ", str(int(user.get("requests_count", 0))), (181, 139, 255)),
+      ("ПОТРАЧЕНО STARS", str(int(user.get("stars_spent", 0))), (255, 207, 112)),
+      ("МОДЕЛЬ", model_label[:22], (151, 185, 255)),
+  ]
+  for index, (label, value, accent) in enumerate(cards):
+    x = 64 + index * 350
+    draw.rounded_rectangle((x, 500, x+320, 620), radius=24, fill=(25, 16, 51), outline=(85, 59, 137), width=2)
+    draw.rounded_rectangle((x+22, 522, x+29, 596), radius=4, fill=accent)
+    draw.text((x+48, 520), label, font=label_font, fill=(169, 150, 207))
+    draw.text((x+48, 558), value, font=value_font, fill=(247, 241, 255))
+  output = io.BytesIO()
+  output.name = "neurokhram_profile.png"
+  image.save(output, format="PNG", optimize=True)
+  output.seek(0)
+  return output
 
 
 def profile_inline_keyboard() -> InlineKeyboardMarkup:
@@ -926,10 +996,28 @@ async def show_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
     return
   user = get_user(update.effective_user.id, update.effective_user.username)
-  await update.message.reply_text(
-      profile_text(user, update.effective_user),
-      reply_markup=profile_inline_keyboard(),
-  )
+  try:
+    await update.message.reply_photo(
+        photo=create_profile_card_image(user, update.effective_user),
+        caption=profile_text(user, update.effective_user),
+        reply_markup=profile_inline_keyboard(),
+    )
+  except Exception as exc:
+    print("Не удалось создать графическую карточку профиля:", type(exc).__name__)
+    await update.message.reply_text(
+        profile_text(user, update.effective_user),
+        reply_markup=profile_inline_keyboard(),
+    )
+
+
+async def edit_profile_message(query, text: str, reply_markup):
+  if query.message and query.message.photo:
+    await query.edit_message_caption(
+        caption=text[:1024],
+        reply_markup=reply_markup,
+    )
+  else:
+    await query.edit_message_text(text=text, reply_markup=reply_markup)
 
 
 async def show_plans(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1029,6 +1117,7 @@ async def successful_payment_handler(
   if charge_id:
     processed.append(charge_id)
     del processed[:-5000]
+  user["stars_spent"] = int(user.get("stars_spent", 0)) + int(sp.total_amount)
   DB["total_stars"] = int(DB.get("total_stars", 0)) + int(sp.total_amount)
   save_state(DB)
   await update.message.reply_text(
@@ -1182,16 +1271,18 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return
 
   if data == "profile:refresh":
-    await query.edit_message_text(
+    await edit_profile_message(
+        query,
         profile_text(user, query.from_user),
-        reply_markup=profile_inline_keyboard(),
+        profile_inline_keyboard(),
     )
     return
 
   if data == "profile:activity":
-    await query.edit_message_text(
+    await edit_profile_message(
+        query,
         profile_activity_text(user, query.from_user),
-        reply_markup=InlineKeyboardMarkup([
+        InlineKeyboardMarkup([
             [InlineKeyboardButton("⬅️ Назад в профиль", callback_data="profile:refresh")]
         ]),
     )
@@ -1203,7 +1294,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Текущий статус: {format_sub_status(user)}\n\n"
         "Выбери подходящий тариф:"
     )
-    await query.edit_message_text(text, reply_markup=plans_inline_keyboard(user))
+    await edit_profile_message(query, text, plans_inline_keyboard(user))
     return
 
   if data.startswith("support:reply:"):
