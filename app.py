@@ -1519,7 +1519,18 @@ async def _call_cloudflare_flux(
       json={"prompt": prompt[:2048], "steps": 4},
       timeout=180.0,
   )
-  response.raise_for_status()
+  if response.is_error:
+    try:
+      error_payload = response.json()
+      error_detail = json.dumps(
+          error_payload.get("errors", error_payload),
+          ensure_ascii=False,
+      )[:1500]
+    except (ValueError, TypeError, AttributeError):
+      error_detail = response.text[:1500]
+    raise RuntimeError(
+        f"Cloudflare HTTP {response.status_code}: {error_detail}"
+    )
   content_type = response.headers.get("content-type", "").lower()
   if content_type.startswith("image/"):
     return response.content
