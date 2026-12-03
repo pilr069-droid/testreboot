@@ -1504,7 +1504,12 @@ async def _call_gemini_once(
     client: httpx.AsyncClient, model_id: str, payload: dict
 ) -> dict:
   url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
-  resp = await client.post(url, params={"key": GEMINI_API_KEY}, json=payload)
+  is_image_model = "nano" in model_id.lower() or "image" in model_id.lower()
+  # Image generation may take considerably longer than a text response.
+  timeout = 180.0 if is_image_model else REQUEST_TIMEOUT
+  resp = await client.post(
+      url, params={"key": GEMINI_API_KEY}, json=payload, timeout=timeout
+  )
   resp.raise_for_status()
   return resp.json()
 
@@ -1563,6 +1568,12 @@ async def ask_gemini(
       for item in history
   ]
   payload = {"contents": contents}
+  is_image_model = "nano" in model_id.lower() or "image" in model_id.lower()
+  if is_image_model:
+    # Nano Banana requires image output to be explicitly requested.
+    payload["generationConfig"] = {
+        "responseModalities": ["TEXT", "IMAGE"],
+    }
   try:
     data = await _call_gemini_once(client, model_id, payload)
     text, images = _parse_gemini_response(data)
