@@ -2824,25 +2824,6 @@ async def ask_gemini(
   return error_message, [], None
 
 
-MENU_BUTTONS = {
-    "🤖 Модель": choose_model,
-    "🧹 Очистить память": clear_history,
-    "🎨 Настройки генерации": show_generation_settings,
-    "⭐ Тарифы": show_plans,
-    "🎟 Промокод": prompt_promo,
-    "👤 Профиль": show_profile,
-    "🆘 Поддержка": show_support,
-    "📋 Модели API": list_available_models,
-    "🎁 Пригласить друга": show_referral,\n    "🎁 Ежедневный бонус": claim_daily_bonus,
-    "✨ Улучшить промпт": prompt_enhancer_start,
-    "🖼 Мои генерации": show_generation_history,
-    "⭐ Избранные промпты": show_favorites,
-    "🏆 Достижения": show_achievements,
-    "📄 Документы": show_documents,
-    "🛠 Админ-панель": show_admin_panel,
-}
-
-
 async def show_generation_settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
   user = get_user(update.effective_user.id, update.effective_user.username)
   style_name = IMAGE_STYLES[user.get("image_style", "none")][0]
@@ -2860,6 +2841,25 @@ async def show_generation_settings(update: Update, context: ContextTypes.DEFAULT
       "Настройки сохраняются для следующих генераций. Несколько вариантов требуют нескольких обращений к Cloudflare.",
       reply_markup=keyboard,
   )
+
+
+MENU_BUTTONS = {
+    "🤖 Модель": choose_model,
+    "🧹 Очистить память": clear_history,
+    "🎨 Настройки генерации": show_generation_settings,
+    "⭐ Тарифы": show_plans,
+    "🎟 Промокод": prompt_promo,
+    "👤 Профиль": show_profile,
+    "🆘 Поддержка": show_support,
+    "📋 Модели API": list_available_models,
+    "🎁 Пригласить друга": show_referral,\n    "🎁 Ежедневный бонус": claim_daily_bonus,
+    "✨ Улучшить промпт": prompt_enhancer_start,
+    "🖼 Мои генерации": show_generation_history,
+    "⭐ Избранные промпты": show_favorites,
+    "🏆 Достижения": show_achievements,
+    "📄 Документы": show_documents,
+    "🛠 Админ-панель": show_admin_panel,
+}
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3220,7 +3220,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       style_key = user.get("image_style", "none")
       style_instruction = IMAGE_STYLES.get(style_key, IMAGE_STYLES["none"])[1]
       if style_instruction:
-        flux_prompt = f"Requested visual style: {style_instruction}\\n\\nUser description: {flux_prompt}"
+        flux_prompt = f"Requested visual style: {style_instruction}\n\nUser description: {flux_prompt}"
       allowed_prompt, prepared_prompt, block_reason = await _prepare_flux_prompt_openrouter(
           client, flux_prompt
       )
@@ -3247,7 +3247,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       }
       answer_text, images, used_fallback = image_done.get(
           user.get("language", "ru"), image_done["ru"]
-      ), [generated_image], None
+      ), images, None
     else:
       model_history = [dict(item) for item in user["history"]]
       if model_history and model_history[-1].get("role") == "user":
