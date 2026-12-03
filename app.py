@@ -714,17 +714,13 @@ def plans_inline_keyboard(user: dict | None = None) -> InlineKeyboardMarkup:
 
 
 def create_admin_stats_image(stats: dict) -> io.BytesIO:
-  """Создаёт премиальную PNG-инфографику; шрифты DejaVu встроены в репозиторий."""
+  """Создаёт компактную неоновую аналитическую панель в стиле веб-дашборда."""
   width, height = 1200, 900
-  image = Image.new("RGB", (width, height), (9, 13, 30))
+  image = Image.new("RGB", (width, height), (7, 9, 19))
   draw = ImageDraw.Draw(image)
-
-  # Мягкий вертикальный градиент и декоративные свечения.
   for y in range(height):
     t = y / height
-    draw.line((0, y, width, y), fill=(int(8 + 9*t), int(12 + 5*t), int(29 + 19*t)))
-  draw.ellipse((790, -260, 1450, 390), fill=(27, 27, 70))
-  draw.ellipse((-300, 610, 380, 1250), fill=(19, 34, 65))
+    draw.line((0, y, width, y), fill=(int(7 + 7*t), int(9 + 5*t), int(20 + 20*t)))
 
   font_dir = BASE_DIR / "fonts"
   try:
@@ -732,74 +728,145 @@ def create_admin_stats_image(stats: dict) -> io.BytesIO:
     bold_data = base64.b64decode((font_dir / "DejaVuSans-Bold.ttf.b64").read_text(encoding="ascii"))
     def font(data, size):
       return ImageFont.truetype(io.BytesIO(data), size=size)
-    title_font = font(bold_data, 48)
-    subtitle_font = font(regular_data, 21)
-    label_font = font(bold_data, 17)
-    value_font = font(bold_data, 43)
-    body_font = font(regular_data, 18)
-    model_font = font(regular_data, 17)
+    title_font = font(bold_data, 39)
+    subtitle_font = font(regular_data, 17)
+    label_font = font(bold_data, 14)
+    value_font = font(bold_data, 34)
+    body_font = font(regular_data, 15)
+    small_font = font(regular_data, 12)
   except Exception as exc:
     raise RuntimeError("Не удалось загрузить встроенный кириллический шрифт статистики") from exc
 
-  white = (246, 248, 255)
-  muted = (160, 174, 207)
-  draw.rounded_rectangle((38, 34, 1162, 166), radius=30, fill=(23, 30, 59), outline=(69, 78, 126), width=2)
-  draw.rounded_rectangle((38, 34, 51, 166), radius=6, fill=(164, 126, 255))
-  draw.text((78, 53), "НЕЙРОХРАМ", font=title_font, fill=white)
-  draw.text((82, 116), "ЦЕНТР УПРАВЛЕНИЯ  •  СТАТИСТИКА СЕРВИСА", font=subtitle_font, fill=muted)
-  draw.rounded_rectangle((930, 75, 1120, 119), radius=18, fill=(36, 57, 78), outline=(70, 111, 130), width=1)
-  draw.text((955, 86), "●  В СЕТИ", font=label_font, fill=(105, 226, 180))
+  white = (244, 245, 255)
+  muted = (143, 151, 181)
+  purple = (151, 122, 255)
+  blue = (91, 157, 255)
+  green = (78, 216, 174)
+  gold = (246, 194, 104)
 
+  def panel(box, fill=(17, 20, 38), outline=(46, 51, 79), radius=22):
+    draw.rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=2)
+
+  # Header and online indicator.
+  panel((30, 25, 1170, 132), fill=(17, 19, 37), outline=(47, 49, 83), radius=24)
+  draw.rounded_rectangle((30, 25, 42, 132), radius=6, fill=purple)
+  draw.text((64, 43), "НЕЙРОХРАМ", font=title_font, fill=white)
+  draw.text((67, 94), "ЦЕНТР УПРАВЛЕНИЯ  /  АНАЛИТИКА СЕРВИСА", font=small_font, fill=muted)
+  draw.rounded_rectangle((1000, 61, 1135, 99), radius=17, fill=(20, 54, 48), outline=(50, 105, 86), width=1)
+  draw.text((1020, 71), "●  В СЕТИ", font=label_font, fill=green)
+
+  # Four KPI cards.
   cards = [
-      ("ПОЛЬЗОВАТЕЛИ", stats.get("users", 0), (133, 145, 255), "Всего зарегистрировано"),
-      ("АКТИВНЫЕ ПОДПИСКИ", stats.get("active", 0), (76, 218, 174), "Доступ сейчас открыт"),
-      ("ВСЕГО ЗАПРОСОВ", stats.get("requests", 0), (255, 190, 94), "За всё время"),
-      ("ЗА ПОСЛЕДНИЕ 24 ЧАСА", stats.get("requests_24h", 0), (91, 190, 255), "Активность за сутки"),
-      ("ЗА ПОСЛЕДНИЕ 7 ДНЕЙ", stats.get("requests_7d", 0), (202, 139, 255), "Активность за неделю"),
-      ("ПОЛУЧЕНО ЗВЁЗД", stats.get("stars", 0), (255, 211, 105), "Всего звёзд Telegram"),
+      ("ВСЕГО ПОЛЬЗОВАТЕЛЕЙ", stats.get("users", 0), purple, "Зарегистрировано"),
+      ("АКТИВНЫЕ ПОДПИСКИ", stats.get("active", 0), green, "Доступ открыт сейчас"),
+      ("ЗВЁЗДЫ TELEGRAM", stats.get("stars", 0), gold, "Всего получено"),
+      ("ВСЕГО ЗАПРОСОВ", stats.get("requests", 0), blue, "За всё время"),
   ]
-  positions = [(38, 198), (422, 198), (806, 198), (38, 365), (422, 365), (806, 365)]
-  for (label, value, accent, hint), (x, y) in zip(cards, positions):
-    draw.rounded_rectangle((x, y, x+356, y+145), radius=25, fill=(25, 34, 65), outline=(55, 68, 107), width=2)
-    draw.rounded_rectangle((x+22, y+23, x+29, y+119), radius=4, fill=accent)
-    draw.text((x+48, y+22), label, font=label_font, fill=muted)
+  card_xs = [30, 320, 610, 900]
+  for (label, value, accent, hint), x in zip(cards, card_xs):
+    panel((x, 151, x+270, 274), fill=(18, 22, 43), outline=(48, 54, 88), radius=20)
+    draw.rounded_rectangle((x+17, 172, x+23, 249), radius=3, fill=accent)
+    draw.text((x+38, 170), label, font=small_font, fill=muted)
     value_text = f"{int(value):,}".replace(",", " ")
     vf = value_font
-    if draw.textbbox((0, 0), value_text, font=vf)[2] > 280:
-      vf = font(bold_data, 34)
-    draw.text((x+48, y+55), value_text, font=vf, fill=white)
-    draw.text((x+49, y+111), hint, font=body_font, fill=(132, 150, 188))
+    if draw.textbbox((0, 0), value_text, font=vf)[2] > 210:
+      vf = font(bold_data, 28)
+    draw.text((x+38, 198), value_text, font=vf, fill=white)
+    draw.text((x+38, 245), hint, font=small_font, fill=muted)
 
-  # Нижняя аналитическая панель.
-  draw.rounded_rectangle((38, 535, 1162, 825), radius=28, fill=(21, 29, 56), outline=(55, 68, 107), width=2)
-  draw.text((70, 558), "ПОПУЛЯРНЫЕ МОДЕЛИ", font=subtitle_font, fill=white)
-  draw.text((70, 592), "Распределение запросов по моделям", font=body_font, fill=muted)
-  top_models = stats.get("top_models", [])
-  if not top_models:
-    draw.text((72, 686), "Пока нет данных о запросах", font=body_font, fill=muted)
+  # Main 14-day request trend, sourced from the retained request log.
+  panel((30, 293, 820, 600), fill=(16, 19, 37), outline=(46, 51, 80))
+  draw.text((56, 315), "ОБЗОР АКТИВНОСТИ", font=subtitle_font, fill=white)
+  draw.text((56, 343), "Запросы к ИИ за последние 14 дней", font=small_font, fill=muted)
+  now = dt.datetime.now(dt.timezone.utc)
+  labels = [(now.date() - dt.timedelta(days=13-i)) for i in range(14)]
+  counts = {day.isoformat(): 0 for day in labels}
+  for item in DB.get("request_logs", []):
+    if not isinstance(item, dict):
+      continue
+    stamp = parse_dt(item.get("at"))
+    if stamp:
+      key = stamp.astimezone(dt.timezone.utc).date().isoformat()
+      if key in counts:
+        counts[key] += 1
+  values = [counts[day.isoformat()] for day in labels]
+  max_value = max(1, max(values))
+  chart_left, chart_right, chart_top, chart_bottom = 75, 785, 390, 548
+  for i in range(4):
+    y = chart_top + (chart_bottom-chart_top)*i/3
+    draw.line((chart_left, int(y), chart_right, int(y)), fill=(39, 44, 68), width=1)
+  points = []
+  for i, value in enumerate(values):
+    x = chart_left + (chart_right-chart_left)*i/13
+    y = chart_bottom - (chart_bottom-chart_top)*value/max_value
+    points.append((int(x), int(y)))
+  if len(points) > 1:
+    draw.line(points, fill=purple, width=5, joint="curve")
+  for x, y in points:
+    draw.ellipse((x-4, y-4, x+4, y+4), fill=(213, 194, 255), outline=purple, width=2)
+  for i in (0, 3, 6, 9, 13):
+    x = chart_left + (chart_right-chart_left)*i/13
+    draw.text((int(x)-18, 560), labels[i].strftime("%d.%m"), font=small_font, fill=muted)
+
+  # Subscription composition donut.
+  panel((840, 293, 1170, 600), fill=(16, 19, 37), outline=(46, 51, 80))
+  draw.text((866, 315), "ПОДПИСКИ", font=subtitle_font, fill=white)
+  draw.text((866, 343), "Состояние доступа", font=small_font, fill=muted)
+  active = int(stats.get("active", 0))
+  expired = int(stats.get("expired", 0))
+  no_sub = int(stats.get("no_sub", 0))
+  total = max(1, active + expired + no_sub)
+  bounds = (899, 377, 1109, 548)
+  start_angle = -90
+  for value, color in ((active, green), (expired, gold), (no_sub, (92, 102, 143))):
+    sweep = 360 * value / total
+    if sweep > 0:
+      draw.arc(bounds, start=start_angle, end=start_angle+sweep, fill=color, width=24)
+    start_angle += sweep
+  draw.text((962, 436), str(active), font=font(bold_data, 31), fill=white)
+  draw.text((966, 472), "активны", font=small_font, fill=muted)
+  legend_y = 558
+  for label, value, color in (("Активные", active, green), ("Истекли", expired, gold), ("Без подписки", no_sub, (115, 124, 160))):
+    draw.ellipse((866, legend_y+3, 875, legend_y+12), fill=color)
+    draw.text((882, legend_y), f"{label}: {value}", font=small_font, fill=muted)
+    legend_y += 17
+
+  # Lower analytics panels.
+  panel((30, 620, 420, 825), fill=(16, 19, 37), outline=(46, 51, 80))
+  draw.text((56, 642), "ПОПУЛЯРНЫЕ МОДЕЛИ", font=subtitle_font, fill=white)
+  models = stats.get("top_models", [])[:4]
+  if not models:
+    draw.text((56, 710), "Пока нет данных", font=body_font, fill=muted)
   else:
-    max_count = max(1, max(int(count) for _, count in top_models[:4]))
-    accents = [(151, 129, 255), (91, 190, 255), (82, 215, 171), (255, 190, 94)]
-    for index, (name, count) in enumerate(top_models[:4]):
-      y = 647 + index * 42
-      model_name = str(name)[:28]
-      draw.text((72, y), model_name, font=model_font, fill=(220, 226, 245))
-      left, right = 470, 1030
-      draw.rounded_rectangle((left, y+1, right, y+22), radius=10, fill=(43, 53, 83))
-      fill_right = left + int((right-left) * int(count) / max_count)
-      draw.rounded_rectangle((left, y+1, max(left+8, fill_right), y+22), radius=10, fill=accents[index])
-      count_text = str(count)
-      draw.text((1060, y-2), count_text, font=label_font, fill=white)
+    max_count = max(1, max(int(count) for _, count in models))
+    for index, (name, count) in enumerate(models):
+      y = 680 + index*34
+      draw.text((56, y), str(name)[:22], font=small_font, fill=(220, 224, 242))
+      draw.rounded_rectangle((195, y+2, 340, y+14), radius=6, fill=(39, 44, 68))
+      fill_right = 195 + int(145 * int(count) / max_count)
+      draw.rounded_rectangle((195, y+2, max(201, fill_right), y+14), radius=6, fill=(purple, blue, green, gold)[index])
+      draw.text((350, y-2), str(count), font=small_font, fill=white)
 
-  draw.text((42, 852), "НЕЙРОХРАМ  •  ВАША ИИ-СТУДИЯ", font=body_font, fill=(125, 141, 179))
+  panel((440, 620, 810, 825), fill=(16, 19, 37), outline=(46, 51, 80))
+  draw.text((466, 642), "ГЕНЕРАЦИЯ ИЗОБРАЖЕНИЙ", font=subtitle_font, fill=white)
+  draw.text((466, 691), f"{int(stats.get('image_generated', 0))}", font=font(bold_data, 38), fill=white)
+  draw.text((466, 739), "успешно создано", font=small_font, fill=muted)
+  draw.text((466, 775), f"Ошибки: {int(stats.get('image_failed', 0))}    В очереди: {int(stats.get('image_queued', 0))}", font=small_font, fill=muted)
+
+  panel((830, 620, 1170, 825), fill=(16, 19, 37), outline=(46, 51, 80))
+  draw.text((856, 642), "АКТИВНОСТЬ СЕЙЧАС", font=subtitle_font, fill=white)
+  draw.text((856, 690), f"{int(stats.get('requests_24h', 0))}", font=font(bold_data, 36), fill=blue)
+  draw.text((856, 735), "запросов за 24 часа", font=small_font, fill=muted)
+  draw.text((856, 775), f"{int(stats.get('requests_7d', 0))} запросов за 7 дней", font=small_font, fill=muted)
+
   updated = dt.datetime.now(dt.timezone.utc).strftime("%d.%m.%Y  %H:%M UTC")
-  draw.text((850, 852), f"ОБНОВЛЕНО: {updated}", font=body_font, fill=(125, 141, 179))
+  draw.text((35, 852), "НЕЙРОХРАМ  •  ПАНЕЛЬ АДМИНИСТРАТОРА", font=small_font, fill=(120, 130, 166))
+  draw.text((935, 852), f"ОБНОВЛЕНО: {updated}", font=small_font, fill=(120, 130, 166))
   output = io.BytesIO()
   output.name = "neurokhram_stats.png"
   image.save(output, format="PNG", optimize=True)
   output.seek(0)
   return output
-
 
 def build_admin_stats() -> dict:
   users = DB.get("users", {})
