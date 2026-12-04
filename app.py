@@ -480,6 +480,9 @@ def get_user(user_id: int, username: str | None = None) -> dict:
     u["image_variants"] = 1
   if u.get("language") not in LANGUAGES:
     u["language"] = "ru"
+  if u.get("ui_language") not in LANGUAGES:
+    u["ui_language"] = "ru"
+  u.setdefault("chat_text_message_ids", [])
   return u
 
 
@@ -659,19 +662,21 @@ async def show_achievements(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
-  rows = [
-      [KeyboardButton("🤖 Модель"), KeyboardButton("🧹 Очистить память")],
-      [KeyboardButton("✨ Улучшить промпт"), KeyboardButton("🎨 Настройки генерации")],
-      [KeyboardButton("🖼 Мои генерации")],
-      [KeyboardButton("⭐ Избранные промпты"), KeyboardButton("🏆 Достижения")],
-      [KeyboardButton("⭐ Тарифы"), KeyboardButton("🎟 Промокод")],
-      [KeyboardButton("👤 Профиль"), KeyboardButton("📋 Модели API")],
-      [KeyboardButton("🎁 Пригласить друга"), KeyboardButton("🎁 Ежедневный бонус")],
-      [KeyboardButton("📄 Документы")],
-      [KeyboardButton("🆘 Поддержка")],
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  language = user.get("ui_language", "ru")
+  canonical_rows = [
+      ["🧹 Очистить память"],
+      ["✨ Улучшить промпт", "🖼 Мои генерации"],
+      ["⭐ Избранные промпты", "🏆 Достижения"],
+      ["⭐ Тарифы", "🎟 Промокод"],
+      ["👤 Профиль", "📋 Модели API"],
+      ["🎁 Пригласить друга", "🎁 Ежедневный бонус"],
+      ["📄 Документы"],
+      ["🆘 Поддержка"],
   ]
+  rows = [[KeyboardButton(ui_menu_label(key, language)) for key in row] for row in canonical_rows]
   if is_admin(update):
-    rows.append([KeyboardButton("🛠 Админ-панель")])
+    rows.append([KeyboardButton(ui_menu_label("🛠 Админ-панель", language))])
   return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 
@@ -690,12 +695,6 @@ def models_inline_keyboard(
   )
   buttons.append([
       InlineKeyboardButton(age_label, callback_data="model:set_age")
-  ])
-  buttons.append([
-      InlineKeyboardButton(
-          f"🌐 Язык ответов: {LANGUAGES.get(language, 'Русский')}",
-          callback_data="model:language",
-      )
   ])
   return InlineKeyboardMarkup(buttons)
 
@@ -955,6 +954,8 @@ def get_http_client(context: ContextTypes.DEFAULT_TYPE) -> httpx.AsyncClient:
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  await install_chat_cleanup_tracking(context.application)
+  await cleanup_previous_text_messages(update, context)
   if is_blocked_user(update):
     await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
     return
@@ -1385,10 +1386,129 @@ def create_profile_card_image(user: dict, telegram_user) -> io.BytesIO:
 
 def profile_inline_keyboard() -> InlineKeyboardMarkup:
   return InlineKeyboardMarkup([
+      [InlineKeyboardButton("⚙️ Настройки профиля", callback_data="profile:settings")],
       [InlineKeyboardButton("📊 Моя активность", callback_data="profile:activity")],
       [InlineKeyboardButton("⭐ Управление подпиской", callback_data="profile:plans")],
       [InlineKeyboardButton("🔄 Обновить профиль", callback_data="profile:refresh")],
   ])
+
+
+def profile_settings_keyboard() -> InlineKeyboardMarkup:
+  return InlineKeyboardMarkup([
+      [InlineKeyboardButton("🌐 Язык интерфейса", callback_data="profile:ui_language")],
+      [InlineKeyboardButton("💬 Язык ответов ИИ", callback_data="profile:response_language")],
+      [InlineKeyboardButton("🤖 Модель и возраст персонажа", callback_data="profile:model")],
+      [InlineKeyboardButton("🎨 Настройки генерации", callback_data="profile:generation")],
+      [InlineKeyboardButton("⬅️ Назад в профиль", callback_data="profile:refresh")],
+  ])
+
+
+def language_picker_keyboard(current: str, prefix: str, back: str) -> InlineKeyboardMarkup:
+  buttons = [
+      [InlineKeyboardButton(
+          f"{'✅ ' if code == current else ''}{label}",
+          callback_data=f"{prefix}:{code}",
+      )]
+      for code, label in LANGUAGES.items()
+  ]
+  buttons.append([InlineKeyboardButton("⬅️ Назад к настройкам", callback_data=back)])
+  return InlineKeyboardMarkup(buttons)
+
+
+def ui_menu_label(key: str, language: str) -> str:
+  labels = {
+      "en": {
+          "🧹 Очистить память": "🧹 Clear memory",
+          "✨ Улучшить промпт": "✨ Improve prompt",
+          "🖼 Мои генерации": "🖼 My images",
+          "⭐ Избранные промпты": "⭐ Saved prompts",
+          "🏆 Достижения": "🏆 Achievements",
+          "⭐ Тарифы": "⭐ Plans", "🎟 Промокод": "🎟 Promo code",
+          "👤 Профиль": "👤 Profile", "📋 Модели API": "📋 API models",
+          "🎁 Пригласить друга": "🎁 Invite a friend",
+          "🎁 Ежедневный бонус": "🎁 Daily bonus", "📄 Документы": "📄 Documents",
+          "🆘 Поддержка": "🆘 Support", "🛠 Админ-панель": "🛠 Admin panel",
+      },
+      "be": {
+          "🧹 Очистить память": "🧹 Ачысціць памяць",
+          "✨ Улучшить промпт": "✨ Палепшыць промпт",
+          "🖼 Мои генерации": "🖼 Мае выявы",
+          "⭐ Избранные промпты": "⭐ Абраныя промпты",
+          "🏆 Достижения": "🏆 Дасягненні", "⭐ Тарифы": "⭐ Тарыфы",
+          "🎟 Промокод": "🎟 Прамакод", "👤 Профиль": "👤 Профіль",
+          "📋 Модели API": "📋 Мадэлі API",
+          "🎁 Пригласить друга": "🎁 Запрасіць сябра",
+          "🎁 Ежедневный бонус": "🎁 Штодзённы бонус", "📄 Документы": "📄 Дакументы",
+          "🆘 Поддержка": "🆘 Падтрымка", "🛠 Админ-панель": "🛠 Панэль адміністратара",
+      },
+      "uk": {
+          "🧹 Очистить память": "🧹 Очистити пам'ять",
+          "✨ Улучшить промпт": "✨ Покращити промпт",
+          "🖼 Мои генерации": "🖼 Мої зображення",
+          "⭐ Избранные промпты": "⭐ Збережені промпти",
+          "🏆 Достижения": "🏆 Досягнення", "⭐ Тарифы": "⭐ Тарифи",
+          "🎟 Промокод": "🎟 Промокод", "👤 Профиль": "👤 Профіль",
+          "📋 Модели API": "📋 Моделі API",
+          "🎁 Пригласить друга": "🎁 Запросити друга",
+          "🎁 Ежедневный бонус": "🎁 Щоденний бонус", "📄 Документы": "📄 Документи",
+          "🆘 Поддержка": "🆘 Підтримка", "🛠 Админ-панель": "🛠 Панель адміністратора",
+      },
+      "de": {
+          "🧹 Очистить память": "🧹 Verlauf leeren",
+          "✨ Улучшить промпт": "✨ Prompt verbessern",
+          "🖼 Мои генерации": "🖼 Meine Bilder",
+          "⭐ Избранные промпты": "⭐ Gespeicherte Prompts",
+          "🏆 Достижения": "🏆 Erfolge", "⭐ Тарифы": "⭐ Abos",
+          "🎟 Промокод": "🎟 Promo-Code", "👤 Профиль": "👤 Profil",
+          "📋 Модели API": "📋 API-Modelle",
+          "🎁 Пригласить друга": "🎁 Freunde einladen",
+          "🎁 Ежедневный бонус": "🎁 Tagesbonus", "📄 Документы": "📄 Dokumente",
+          "🆘 Поддержка": "🆘 Support", "🛠 Админ-панель": "🛠 Adminbereich",
+      },
+  }
+  return labels.get(language, {}).get(key, key)
+
+
+async def install_chat_cleanup_tracking(application):
+  bot = application.bot
+  if getattr(bot, "_neuro_chat_tracking", False):
+    return
+  original_send_message = bot.send_message
+
+  async def tracked_send_message(*args, **kwargs):
+    sent = await original_send_message(*args, **kwargs)
+    chat_id = kwargs.get("chat_id", args[0] if args else None)
+    message_text = kwargs.get("text", args[1] if len(args) > 1 else None)
+    if sent and isinstance(message_text, str) and str(chat_id) in DB.get("users", {}):
+      info = DB["users"][str(chat_id)]
+      ids = info.setdefault("chat_text_message_ids", [])
+      ids.append(int(sent.message_id))
+      info["chat_text_message_ids"] = ids[-40:]
+      save_state(DB)
+    return sent
+
+  bot.send_message = tracked_send_message
+  bot._neuro_chat_tracking = True
+
+
+async def cleanup_previous_text_messages(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+  message = update.effective_message
+  chat = update.effective_chat
+  if not message or not chat or chat.type != "private":
+    return
+  user = get_user(update.effective_user.id, update.effective_user.username)
+  previous_ids = list(user.get("chat_text_message_ids", []))
+  user["chat_text_message_ids"] = []
+  if message.text:
+    user["chat_text_message_ids"].append(int(message.message_id))
+  save_state(DB)
+  for message_id in previous_ids:
+    if int(message_id) == int(message.message_id):
+      continue
+    try:
+      await context.bot.delete_message(chat_id=chat.id, message_id=int(message_id))
+    except Exception as exc:
+      print("Не удалось удалить старое текстовое сообщение:", type(exc).__name__)
 
 
 def profile_activity_text(user: dict, telegram_user) -> str:
@@ -2145,6 +2265,53 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     return
 
+  if data == "profile:settings":
+    await edit_profile_message(
+        query,
+        "⚙️ НАСТРОЙКИ ПРОФИЛЯ\\n\\nЗдесь можно отдельно настроить язык интерфейса, язык ответов ИИ, модель и генерацию.",
+        profile_settings_keyboard(),
+    )
+    return
+
+  if data == "profile:ui_language":
+    await edit_profile_message(
+        query,
+        "🌐 Выбери язык интерфейса Нейрохрама:",
+        language_picker_keyboard(user.get("ui_language", "ru"), "ui_language:set", "profile:settings"),
+    )
+    return
+
+  if data == "profile:response_language":
+    await edit_profile_message(
+        query,
+        "💬 Выбери язык, на котором нейросеть будет отвечать:",
+        language_picker_keyboard(user.get("language", "ru"), "response_language:set", "profile:settings"),
+    )
+    return
+
+  if data == "profile:model":
+    await query.edit_message_text(
+        "🤖 Выбери модель и при необходимости укажи возраст персонажа:",
+        reply_markup=models_inline_keyboard(user["model"], user.get("character_age")),
+    )
+    return
+
+  if data == "profile:generation":
+    style_name = IMAGE_STYLES[user.get("image_style", "none")][0]
+    variants = user.get("image_variants", 1)
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton(("✅ " if key == user.get("image_style", "none") else "") + label, callback_data=f"image_style:{key}")]
+        for key, (label, _) in IMAGE_STYLES.items()
+    ] + [
+        [InlineKeyboardButton(("✅ " if variants == n else "") + f"{n} вариант" + ("а" if n in (2, 3) else ""), callback_data=f"image_variants:{n}") for n in (1, 2, 3)],
+        [InlineKeyboardButton("⬅️ Назад к настройкам", callback_data="profile:settings")],
+    ])
+    await query.edit_message_text(
+        f"🎨 НАСТРОЙКИ ГЕНЕРАЦИИ\\n\\nСтиль: {style_name}\\nКоличество вариантов: {variants}",
+        reply_markup=keyboard,
+    )
+    return
+
   if data == "profile:activity":
     await edit_profile_message(
         query,
@@ -2176,42 +2343,32 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.edit_message_text(f"✍️ Напиши сообщение для тикета #{tid}. Для отмены — «отмена».")
     return
 
-  if data == "model:language":
-    language_buttons = [
-        [InlineKeyboardButton(
-            f"{'✅ ' if code == user.get('language', 'ru') else ''}{label}",
-            callback_data=f"language:set:{code}",
-        )]
-        for code, label in LANGUAGES.items()
-    ]
-    language_buttons.append([
-        InlineKeyboardButton("⬅️ Назад к моделям", callback_data="model:back")
-    ])
-    await query.edit_message_text(
-        "🌐 Выбери язык, на котором нейросети будут отвечать:",
-        reply_markup=InlineKeyboardMarkup(language_buttons),
-    )
-    return
-
   if data == "model:back":
     await query.edit_message_text(
-        "🤖 Настройки моделей:",
-        reply_markup=models_inline_keyboard(
-            user["model"], user.get("character_age"), user.get("language", "ru")
-        ),
+        "⚙️ Настройки профиля:",
+        reply_markup=profile_settings_keyboard(),
     )
     return
 
-  if data.startswith("language:set:"):
+  if data.startswith("ui_language:set:"):
+    language = data.rsplit(":", 1)[1]
+    if language in LANGUAGES:
+      user["ui_language"] = language
+      save_state(DB)
+      await query.edit_message_text(
+          f"✅ Язык интерфейса: {LANGUAGES[language]}",
+          reply_markup=profile_settings_keyboard(),
+      )
+    return
+
+  if data.startswith("response_language:set:"):
     language = data.rsplit(":", 1)[1]
     if language in LANGUAGES:
       user["language"] = language
       save_state(DB)
       await query.edit_message_text(
-          f"✅ Язык ответов установлен: {LANGUAGES[language]}",
-          reply_markup=models_inline_keyboard(
-              user["model"], user.get("character_age"), language
-          ),
+          f"✅ Язык ответов ИИ: {LANGUAGES[language]}",
+          reply_markup=profile_settings_keyboard(),
       )
     return
 
@@ -3008,9 +3165,7 @@ async def show_generation_settings(update: Update, context: ContextTypes.DEFAULT
 
 
 MENU_BUTTONS = {
-    "🤖 Модель": choose_model,
     "🧹 Очистить память": clear_history,
-    "🎨 Настройки генерации": show_generation_settings,
     "⭐ Тарифы": show_plans,
     "🎟 Промокод": prompt_promo,
     "👤 Профиль": show_profile,
@@ -3030,6 +3185,8 @@ MENU_BUTTONS = {
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
   if not update.message or not update.message.text:
     return
+  await install_chat_cleanup_tracking(context.application)
+  await cleanup_previous_text_messages(update, context)
   user_id = update.effective_user.id
   user_text = update.message.text.strip()
   allowed, retry_after = allow_inbound_update(user_id, is_admin(update))
@@ -3048,10 +3205,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
     return
 
-  if user_text in MENU_BUTTONS:
+  menu_action = next((
+      handler for key, handler in MENU_BUTTONS.items()
+      if user_text in (key, ui_menu_label(key, user.get("ui_language", "ru")))
+  ), None)
+  if menu_action:
     user["awaiting"] = None
     save_state(DB)
-    await MENU_BUTTONS[user_text](update, context)
+    await menu_action(update, context)
     return
 
   awaiting = user.get("awaiting")
@@ -3643,6 +3804,7 @@ async def post_init(application: Application):
   application.bot_data["http_client"] = httpx.AsyncClient(
       timeout=REQUEST_TIMEOUT
   )
+  await install_chat_cleanup_tracking(application)
   try:
     me = await application.bot.get_me()
     print(f"Подключено к Telegram как @{me.username}")
