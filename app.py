@@ -696,6 +696,9 @@ def models_inline_keyboard(
   buttons.append([
       InlineKeyboardButton(age_label, callback_data="model:set_age")
   ])
+  buttons.append([
+      InlineKeyboardButton("⬅️ Назад к настройкам", callback_data="model:back")
+  ])
   return InlineKeyboardMarkup(buttons)
 
 
@@ -2428,10 +2431,12 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     save_state(DB)
     current_age = user.get("character_age")
     current_text = f"Текущий возраст персонажа: {current_age} лет.\n\n" if current_age else ""
-    await query.edit_message_text(
+    await edit_profile_message(
+        query,
         current_text
         + "🎨 Укажи возраст персонажа числом от 1 до 99.\n"
-        "Для отмены напиши «отмена»."
+        "Для отмены напиши «отмена».",
+        None,
     )
     return
 
