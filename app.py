@@ -1933,13 +1933,22 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     item = entries[index]
     prompt = str(item.get("prompt", ""))
     title = str(item.get("title") or f"Промпт #{index + 1}")
-    await query.edit_message_text(
-        f"⭐ {title}\n\n{prompt[:3500]}",
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("🗑 Удалить", callback_data=f"favorite:delete:{index}")],
-            [InlineKeyboardButton("⬅️ К избранному", callback_data="favorite:list")],
-        ]),
-    )
+    favorite_view_text = f"⭐ {title}\n\n{prompt[:3500]}"
+    favorite_view_keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🗑 Удалить", callback_data=f"favorite:delete:{index}")],
+        [InlineKeyboardButton("⬅️ К избранному", callback_data="favorite:list")],
+    ])
+    if query.message and query.message.photo:
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text=favorite_view_text,
+          reply_markup=favorite_view_keyboard,
+      )
+    else:
+      await query.edit_message_text(
+          favorite_view_text,
+          reply_markup=favorite_view_keyboard,
+      )
     return
 
   if data.startswith("favorite:delete:"):
@@ -1950,12 +1959,21 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       return
     removed = entries.pop(int(raw_index))
     save_state(DB)
-    await query.edit_message_text(
-        f"🗑 Удалено: {str(removed.get('title') or 'избранный промпт')[:80]}",
-        reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("⬅️ К избранному", callback_data="favorite:list")
-        ]]),
-    )
+    deleted_text = f"🗑 Удалено: {str(removed.get('title') or 'избранный промпт')[:80]}"
+    deleted_keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("⬅️ К избранному", callback_data="favorite:list")
+    ]])
+    if query.message and query.message.photo:
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text=deleted_text,
+          reply_markup=deleted_keyboard,
+      )
+    else:
+      await query.edit_message_text(
+          deleted_text,
+          reply_markup=deleted_keyboard,
+      )
     return
 
   if data.startswith("history:view:"):
