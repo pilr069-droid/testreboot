@@ -1497,7 +1497,9 @@ async def cleanup_previous_text_messages(update: Update, context: ContextTypes.D
   chat = update.effective_chat
   if not message or not chat or chat.type != "private":
     return
-  user = get_user(update.effective_user.id, update.effective_user.username)
+  user = DB.get("users", {}).get(str(update.effective_user.id))
+  if not isinstance(user, dict):
+    return
   previous_ids = list(user.get("chat_text_message_ids", []))
   user["chat_text_message_ids"] = []
   if message.text:
