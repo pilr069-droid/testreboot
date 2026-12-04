@@ -957,8 +957,6 @@ def get_http_client(context: ContextTypes.DEFAULT_TYPE) -> httpx.AsyncClient:
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-  await install_chat_cleanup_tracking(context.application)
-  await cleanup_previous_text_messages(update, context)
   if is_blocked_user(update):
     await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
     return
@@ -1512,6 +1510,10 @@ async def cleanup_previous_text_messages(update: Update, context: ContextTypes.D
       await context.bot.delete_message(chat_id=chat.id, message_id=int(message_id))
     except Exception as exc:
       print("Не удалось удалить старое текстовое сообщение:", type(exc).__name__)
+
+
+async def auto_cleanup_incoming(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  await cleanup_previous_text_messages(update, context)
 
 
 def profile_activity_text(user: dict, telegram_user) -> str:
@@ -3203,8 +3205,6 @@ MENU_BUTTONS = {
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
   if not update.message or not update.message.text:
     return
-  await install_chat_cleanup_tracking(context.application)
-  await cleanup_previous_text_messages(update, context)
   user_id = update.effective_user.id
   user_text = update.message.text.strip()
   allowed, retry_after = allow_inbound_update(user_id, is_admin(update))
@@ -4508,6 +4508,7 @@ def main():
       .build()
   )
   app.add_error_handler(error_handler)
+  app.add_handler(MessageHandler(filters.ALL, auto_cleanup_incoming), group=-1)
   app.add_handler(CommandHandler("start", start))
   app.add_handler(CommandHandler("privacy", show_privacy))
   app.add_handler(CommandHandler("terms", show_terms))
