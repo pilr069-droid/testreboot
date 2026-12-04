@@ -1471,13 +1471,14 @@ def ui_menu_label(key: str, language: str) -> str:
 
 
 async def install_chat_cleanup_tracking(application):
-  bot = application.bot
-  if getattr(bot, "_neuro_chat_tracking", False):
+  bot_cls = type(application.bot)
+  if getattr(bot_cls, "_neuro_chat_tracking_installed", False):
+    application.bot_data["_neuro_chat_tracking"] = True
     return
-  original_send_message = bot.send_message
+  original_send_message = bot_cls.send_message
 
-  async def tracked_send_message(*args, **kwargs):
-    sent = await original_send_message(*args, **kwargs)
+  async def tracked_send_message(bot_self, *args, **kwargs):
+    sent = await original_send_message(bot_self, *args, **kwargs)
     chat_id = kwargs.get("chat_id", args[0] if args else None)
     message_text = kwargs.get("text", args[1] if len(args) > 1 else None)
     if sent and isinstance(message_text, str) and str(chat_id) in DB.get("users", {}):
@@ -1488,8 +1489,10 @@ async def install_chat_cleanup_tracking(application):
       save_state(DB)
     return sent
 
-  bot.send_message = tracked_send_message
-  bot._neuro_chat_tracking = True
+  # PTB Bot objects use __slots__; patch the class, not the instance.
+  bot_cls.send_message = tracked_send_message
+  bot_cls._neuro_chat_tracking_installed = True
+  application.bot_data["_neuro_chat_tracking"] = True
 
 
 async def cleanup_previous_text_messages(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
