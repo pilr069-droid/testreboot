@@ -2349,9 +2349,10 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return
 
   if data == "model:back":
-    await query.edit_message_text(
+    await edit_profile_message(
+        query,
         "⚙️ Настройки профиля:",
-        reply_markup=profile_settings_keyboard(),
+        profile_settings_keyboard(),
     )
     return
 
@@ -2360,9 +2361,10 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if language in LANGUAGES:
       user["ui_language"] = language
       save_state(DB)
-      await query.edit_message_text(
+      await edit_profile_message(
+          query,
           f"✅ Язык интерфейса: {LANGUAGES[language]}",
-          reply_markup=profile_settings_keyboard(),
+          profile_settings_keyboard(),
       )
       await context.bot.send_message(
           chat_id=query.message.chat_id,
@@ -2376,30 +2378,32 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if language in LANGUAGES:
       user["language"] = language
       save_state(DB)
-      await query.edit_message_text(
+      await edit_profile_message(
+          query,
           f"✅ Язык ответов ИИ: {LANGUAGES[language]}",
-          reply_markup=profile_settings_keyboard(),
+          profile_settings_keyboard(),
       )
     return
 
   if data.startswith("image_style:"):
     style_key = data.split(":", 1)[1]
     if style_key not in IMAGE_STYLES:
-      await query.edit_message_text("Неизвестный стиль. Открой настройки генерации заново.")
+      await edit_profile_message(query, "Неизвестный стиль. Открой настройки генерации заново.", profile_settings_keyboard())
       return
     user["image_style"] = style_key
     save_state(DB)
     style_name = IMAGE_STYLES[style_key][0]
-    await query.edit_message_text(
+    await edit_profile_message(
+        query,
         f"✅ Стиль генерации: {style_name}\nВыбор сохранён.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎨 Открыть настройки", callback_data="image_settings:open")]]),
+        InlineKeyboardMarkup([[InlineKeyboardButton("🎨 Открыть настройки", callback_data="image_settings:open")]]),
     )
     return
 
   if data.startswith("image_variants:"):
     raw_count = data.split(":", 1)[1]
     if raw_count not in ("1", "2", "3"):
-      await query.edit_message_text("Некорректное количество вариантов.")
+      await edit_profile_message(query, "Некорректное количество вариантов.", profile_settings_keyboard())
       return
     user["image_variants"] = int(raw_count)
     save_state(DB)
@@ -2408,9 +2412,10 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if int(raw_count) > 1 else
         "\nРасход запросов минимальный: один вариант за генерацию."
     )
-    await query.edit_message_text(
+    await edit_profile_message(
+        query,
         f"✅ Количество вариантов: {raw_count}. Настройка сохранена." + usage_note,
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎨 Открыть настройки", callback_data="image_settings:open")]]),
+        InlineKeyboardMarkup([[InlineKeyboardButton("🎨 Открыть настройки", callback_data="image_settings:open")]]),
     )
     return
 
@@ -2420,9 +2425,11 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     buttons = [[InlineKeyboardButton(("✅ " if key == user.get("image_style", "none") else "") + label, callback_data=f"image_style:{key}")]
                for key, (label, _) in IMAGE_STYLES.items()]
     buttons.append([InlineKeyboardButton(("✅ " if variants == n else "") + f"{n} вариант(а)", callback_data=f"image_variants:{n}") for n in (1, 2, 3)])
-    await query.edit_message_text(
+    buttons.append([InlineKeyboardButton("⬅️ Назад к настройкам профиля", callback_data="profile:settings")])
+    await edit_profile_message(
+        query,
         f"🎨 НАСТРОЙКИ ГЕНЕРАЦИИ\n\nСтиль: {style_name}\nВариантов: {variants}",
-        reply_markup=InlineKeyboardMarkup(buttons),
+        InlineKeyboardMarkup(buttons),
     )
     return
 
