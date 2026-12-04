@@ -2290,9 +2290,10 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return
 
   if data == "profile:model":
-    await query.edit_message_text(
+    await edit_profile_message(
+        query,
         "🤖 Выбери модель и при необходимости укажи возраст персонажа:",
-        reply_markup=models_inline_keyboard(user["model"], user.get("character_age")),
+        models_inline_keyboard(user["model"], user.get("character_age")),
     )
     return
 
@@ -2306,9 +2307,10 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton(("✅ " if variants == n else "") + f"{n} вариант" + ("а" if n in (2, 3) else ""), callback_data=f"image_variants:{n}") for n in (1, 2, 3)],
         [InlineKeyboardButton("⬅️ Назад к настройкам", callback_data="profile:settings")],
     ])
-    await query.edit_message_text(
+    await edit_profile_message(
+        query,
         f"🎨 НАСТРОЙКИ ГЕНЕРАЦИИ\\n\\nСтиль: {style_name}\\nКоличество вариантов: {variants}",
-        reply_markup=keyboard,
+        keyboard,
     )
     return
 
@@ -2358,6 +2360,11 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       await query.edit_message_text(
           f"✅ Язык интерфейса: {LANGUAGES[language]}",
           reply_markup=profile_settings_keyboard(),
+      )
+      await context.bot.send_message(
+          chat_id=query.message.chat_id,
+          text=f"🌐 Interface language updated: {LANGUAGES[language]}",
+          reply_markup=main_keyboard(update),
       )
     return
 
@@ -2433,11 +2440,10 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if model_key in MODELS:
       user["model"] = model_key
       save_state(DB)
-      await query.edit_message_text(
+      await edit_profile_message(
+          query,
           f"🤖 Модель: {MODELS[model_key][0]}",
-          reply_markup=models_inline_keyboard(
-              model_key, user.get("character_age"), user.get("language", "ru")
-          ),
+          models_inline_keyboard(model_key, user.get("character_age")),
       )
     return
 
