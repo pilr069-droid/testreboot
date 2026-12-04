@@ -666,11 +666,9 @@ def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
   language = user.get("ui_language", "ru")
   canonical_rows = [
       ["🧹 Очистить память"],
-      ["✨ Улучшить промпт", "🖼 Мои генерации"],
-      ["⭐ Избранные промпты", "🏆 Достижения"],
-      ["⭐ Тарифы", "🎟 Промокод"],
-      ["👤 Профиль", "📋 Модели API"],
-      ["🎁 Пригласить друга", "🎁 Ежедневный бонус"],
+      ["🖼 Мои генерации"],
+      ["⭐ Тарифы", "👤 Профиль"],
+      ["📋 Модели API", "🎁 Ежедневный бонус"],
       ["📄 Документы"],
       ["🆘 Поддержка"],
   ]
@@ -1388,9 +1386,21 @@ def create_profile_card_image(user: dict, telegram_user) -> io.BytesIO:
 def profile_inline_keyboard() -> InlineKeyboardMarkup:
   return InlineKeyboardMarkup([
       [InlineKeyboardButton("⚙️ Настройки профиля", callback_data="profile:settings")],
+      [InlineKeyboardButton("🧰 Инструменты и бонусы", callback_data="profile:tools")],
       [InlineKeyboardButton("📊 Моя активность", callback_data="profile:activity")],
       [InlineKeyboardButton("⭐ Управление подпиской", callback_data="profile:plans")],
       [InlineKeyboardButton("🔄 Обновить профиль", callback_data="profile:refresh")],
+  ])
+
+
+def profile_tools_keyboard() -> InlineKeyboardMarkup:
+  return InlineKeyboardMarkup([
+      [InlineKeyboardButton("🎁 Пригласить друга", callback_data="profile:referral")],
+      [InlineKeyboardButton("🏆 Достижения", callback_data="profile:achievements")],
+      [InlineKeyboardButton("🎟 Активировать промокод", callback_data="profile:promo")],
+      [InlineKeyboardButton("⭐ Избранные промпты", callback_data="profile:favorites")],
+      [InlineKeyboardButton("✨ Улучшить промпт", callback_data="profile:enhance")],
+      [InlineKeyboardButton("⬅️ Назад в профиль", callback_data="profile:refresh")],
   ])
 
 
@@ -1882,29 +1892,34 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return
 
   if data == "achievements:refresh":
-    await query.edit_message_text(
+    await edit_profile_message(
+        query,
         achievements_text(user),
-        reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("🔄 Обновить достижения", callback_data="achievements:refresh")
-        ]]),
+        InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔄 Обновить достижения", callback_data="achievements:refresh")],
+            [InlineKeyboardButton("⬅️ К инструментам профиля", callback_data="profile:tools")],
+        ]),
     )
     return
 
   if data == "favorite:add":
     user["awaiting"] = "favorite_add"
     save_state(DB)
-    await query.edit_message_text(
+    await edit_profile_message(
+        query,
         "⭐ Отправь промпт, который нужно сохранить. "
         "Можно добавить короткое название в начале отдельной строкой.\n\n"
-        "Для отмены напиши «отмена»."
+        "Для отмены напиши «отмена».",
+        InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ К инструментам профиля", callback_data="profile:tools")]]),
     )
     return
 
   if data == "favorite:list":
     entries = user.get("favorite_prompts", [])
-    await query.edit_message_text(
+    await edit_profile_message(
+        query,
         f"⭐ ИЗБРАННЫЕ ПРОМПТЫ\n\nСохранено: {len(entries)} из 20.",
-        reply_markup=favorite_prompts_keyboard(entries),
+        favorite_prompts_keyboard(entries),
     )
     return
 
@@ -2272,6 +2287,84 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         query,
         profile_text(user, query.from_user),
         profile_inline_keyboard(),
+    )
+    return
+
+  if data == "profile:tools":
+    await edit_profile_message(
+        query,
+        "🧰 ИНСТРУМЕНТЫ И БОНУСЫ\n\nВсе дополнительные возможности теперь собраны здесь.",
+        profile_tools_keyboard(),
+    )
+    return
+
+  if data == "profile:referral":
+    user_id = str(query.from_user.id)
+    me = await context.bot.get_me()
+    referral_link = f"https://t.me/{me.username}?start=ref_{user_id}"
+    invited = [
+        info for info in DB.get("users", {}).values()
+        if str(info.get("referred_by", "")) == user_id
+    ]
+    rewarded = sum(1 for info in invited if info.get("referral_rewarded"))
+    referral_text = (
+        "🎁 РЕФЕРАЛЬНАЯ ПРОГРАММА «НЕЙРОХРАМ»\n\n"
+        "Приглашай друзей по своей ссылке. Когда новый пользователь впервые "
+        "оплатит подписку, каждому из вас начислится +3 дня, если у него нет бессрочного доступа.\n\n"
+        f"👥 Перешли по ссылке: {len(invited)}\n"
+        f"⭐ Успешных приглашений: {rewarded}\n\n"
+        "Твоя персональная ссылка:\n"
+        f"{referral_link}\n\n"
+        "Учитываются только новые аккаунты, впервые пришедшие по твоей ссылке."
+    )
+    await edit_profile_message(
+        query,
+        referral_text,
+        InlineKeyboardMarkup([
+            [InlineKeyboardButton("📤 Поделиться ссылкой", url=f"https://t.me/share/url?url={referral_link}")],
+            [InlineKeyboardButton("⬅️ К инструментам профиля", callback_data="profile:tools")],
+        ]),
+    )
+    return
+
+  if data == "profile:achievements":
+    await edit_profile_message(
+        query,
+        achievements_text(user),
+        InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔄 Обновить достижения", callback_data="achievements:refresh")],
+            [InlineKeyboardButton("⬅️ К инструментам профиля", callback_data="profile:tools")],
+        ]),
+    )
+    return
+
+  if data == "profile:promo":
+    user["awaiting"] = "promo"
+    save_state(DB)
+    await edit_profile_message(
+        query,
+        '🎟 Введи промокод следующим сообщением (или напиши "отмена"):',
+        InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ К инструментам профиля", callback_data="profile:tools")]]),
+    )
+    return
+
+  if data == "profile:favorites":
+    entries = user.get("favorite_prompts", [])
+    await edit_profile_message(
+        query,
+        f"⭐ ИЗБРАННЫЕ ПРОМПТЫ\n\nСохранено: {len(entries)} из 20.\nВыбери промпт или добавь новый.",
+        favorite_prompts_keyboard(entries),
+    )
+    return
+
+  if data == "profile:enhance":
+    user["awaiting"] = "prompt_enhance"
+    save_state(DB)
+    await edit_profile_message(
+        query,
+        "✨ Напиши идею изображения обычными словами. Я превращу её в подробный промпт, "
+        "сохранив возраст, внешность, одежду и задумку.\n\nДля отмены напиши «отмена».",
+        InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ К инструментам профиля", callback_data="profile:tools")]]),
     )
     return
 
@@ -3196,12 +3289,8 @@ MENU_BUTTONS = {
     "👤 Профиль": show_profile,
     "🆘 Поддержка": show_support,
     "📋 Модели API": list_available_models,
-    "🎁 Пригласить друга": show_referral,
     "🎁 Ежедневный бонус": claim_daily_bonus,
-    "✨ Улучшить промпт": prompt_enhancer_start,
     "🖼 Мои генерации": show_generation_history,
-    "⭐ Избранные промпты": show_favorites,
-    "🏆 Достижения": show_achievements,
     "📄 Документы": show_documents,
     "🛠 Админ-панель": show_admin_panel,
 }
