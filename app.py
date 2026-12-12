@@ -704,7 +704,7 @@ def plans_inline_keyboard(user: dict | None = None) -> InlineKeyboardMarkup:
       [InlineKeyboardButton("👑 30 дней — 55 ⭐", callback_data="buy:plan_30d")],
       [InlineKeyboardButton("💎 90 дней — 149 ⭐", callback_data="buy:plan_90d")],
       [InlineKeyboardButton("♾️ Навсегда — 1000 ⭐", callback_data="buy:plan_lifetime")],
-  ])
+  ]
   return InlineKeyboardMarkup(buttons)
 
 
