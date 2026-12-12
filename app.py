@@ -572,91 +572,6 @@ def admin_user_card_keyboard(target_id: str, info: dict) -> InlineKeyboardMarkup
 
 
 
-ACHIEVEMENTS = [
-    ("first_request", "Первый контакт", "Выполни первый запрос к ИИ", "requests_count", 1, "✨"),
-    ("requests_10", "Исследователь", "Выполни 10 запросов", "requests_count", 10, "🔎"),
-    ("requests_50", "Постоянный гость", "Выполни 50 запросов", "requests_count", 50, "⚡"),
-    ("requests_100", "Мастер диалога", "Выполни 100 запросов", "requests_count", 100, "🧠"),
-    ("requests_500", "Легенда Нейрохрама", "Выполни 500 запросов", "requests_count", 500, "👑"),
-    ("image_1", "Первый шедевр", "Создай первое изображение", "image_generations", 1, "🎨"),
-    ("image_10", "Художник", "Создай 10 изображений", "image_generations", 10, "🖼️"),
-    ("image_50", "Галерея мастера", "Создай 50 изображений", "image_generations", 50, "🏛️"),
-    ("referral_1", "Добро пожаловать, друг", "Получи первую успешную реферальную награду", "referrals_rewarded", 1, "🤝"),
-    ("referral_5", "Объединяешь людей", "Получи 5 реферальных наград", "referrals_rewarded", 5, "🌟"),
-    ("referral_10", "Амбассадор", "Получи 10 реферальных наград", "referrals_rewarded", 10, "🚀"),
-    ("purchase_1", "Первая поддержка", "Оплати первую подписку", "paid_purchases", 1, "⭐"),
-    ("purchase_5", "Покровитель", "Оплати 5 подписок", "paid_purchases", 5, "🏅"),
-]
-
-
-def sync_achievements(user: dict) -> list[tuple[str, str, str, int, str]]:
-  unlocked = user.setdefault("achievements_unlocked", [])
-  if not isinstance(unlocked, list):
-    unlocked = []
-    user["achievements_unlocked"] = unlocked
-  newly_unlocked = []
-  for achievement_id, title, description, field, target, emoji in ACHIEVEMENTS:
-    if int(user.get(field, 0) or 0) >= target and achievement_id not in unlocked:
-      unlocked.append(achievement_id)
-      newly_unlocked.append((achievement_id, title, description, target, emoji))
-
-  # Every newly reached level grants one subscription day, exactly once.
-  # Lifetime subscribers keep their permanent access and receive no extra days.
-  points = len(unlocked)
-  reached_level = 1 + points // 3
-  claimed_levels = user.setdefault("level_rewards_claimed", [])
-  if not isinstance(claimed_levels, list):
-    claimed_levels = []
-    user["level_rewards_claimed"] = claimed_levels
-  newly_rewarded_levels = []
-  for level in range(2, reached_level + 1):
-    if level in claimed_levels:
-      continue
-    claimed_levels.append(level)
-    if not user.get("lifetime_access"):
-      grant_days(user, 1)
-      newly_rewarded_levels.append(level)
-  if newly_unlocked or newly_rewarded_levels:
-    save_state(DB)
-  if newly_rewarded_levels:
-    user["level_reward_days_total"] = int(user.get("level_reward_days_total", 0)) + len(newly_rewarded_levels)
-  return newly_unlocked
-
-
-def achievements_text(user: dict) -> str:
-  unlocked = set(user.get("achievements_unlocked", []))
-  points = 0
-  lines = ["🏆 ДОСТИЖЕНИЯ НЕЙРОХРАМА", "━━━━━━━━━━━━━━━━━━"]
-  for achievement_id, title, description, field, target, emoji in ACHIEVEMENTS:
-    current = int(user.get(field, 0) or 0)
-    done = achievement_id in unlocked
-    if done:
-      points += 1
-    progress = min(current, target)
-    status = "✅ Получено" if done else f"🔒 {progress}/{target}"
-    lines.append(f"{emoji} {title} — {status}")
-    lines.append(f"   {description}")
-  level = 1 + points // 3
-  next_level_at = ((points // 3) + 1) * 3
-  lines.insert(2, f"Уровень: {level} · Очки достижений: {points}/{len(ACHIEVEMENTS)}")
-  lines.insert(3, f"До следующего уровня: {max(0, next_level_at - points)} достижения")
-  reward_days = int(user.get("level_reward_days_total", 0) or 0)
-  lines.insert(4, f"🎁 Бонусы за уровни: начислено {reward_days} дн. подписки")
-  lines.insert(5, "Каждый новый уровень приносит +1 день подписки.")
-  lines.insert(6, "")
-  return "\n".join(lines)
-
-
-async def show_achievements(update: Update, context: ContextTypes.DEFAULT_TYPE):
-  user = get_user(update.effective_user.id, update.effective_user.username)
-  await update.message.reply_text(
-      achievements_text(user),
-      reply_markup=InlineKeyboardMarkup([[
-          InlineKeyboardButton("🔄 Обновить достижения", callback_data="achievements:refresh")
-      ]]),
-  )
-
-
 def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
   user = get_user(update.effective_user.id, update.effective_user.username)
   language = user.get("ui_language", "ru")
@@ -1057,35 +972,6 @@ async def show_generation_history(update: Update, context: ContextTypes.DEFAULT_
       reply_markup=InlineKeyboardMarkup(buttons),
   )
 
-
-
-async def show_referral(update: Update, context: ContextTypes.DEFAULT_TYPE):
-  if is_blocked_user(update):
-    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
-    return
-  user_id = str(update.effective_user.id)
-  me = await context.bot.get_me()
-  referral_link = f"https://t.me/{me.username}?start=ref_{user_id}"
-  invited = [
-      info for info in DB.get("users", {}).values()
-      if str(info.get("referred_by", "")) == user_id
-  ]
-  rewarded = sum(1 for info in invited if info.get("referral_rewarded"))
-  text = (
-      "🎁 РЕФЕРАЛЬНАЯ ПРОГРАММА «НЕЙРОХРАМ»\n\n"
-      "Приглашай друзей по своей ссылке. Когда новый пользователь впервые "
-      "оплатит подписку, каждому из вас начислится +3 дня, если у него нет бессрочного доступа.\n\n"
-      f"👥 Перешли по ссылке: {len(invited)}\n"
-      f"⭐ Успешных приглашений: {rewarded}\n\n"
-      "Твоя персональная ссылка:\n"
-      f"{referral_link}\n\n"
-      "Учитываются только новые аккаунты, впервые пришедшие по твоей ссылке. "
-      "Самоприглашения и повторные награды не засчитываются."
-  )
-  keyboard = InlineKeyboardMarkup([
-      [InlineKeyboardButton("📤 Поделиться ссылкой", url=f"https://t.me/share/url?url={referral_link}")],
-  ])
-  await update.message.reply_text(text, reply_markup=keyboard, disable_web_page_preview=True)
 
 
 async def show_documents(update: Update, context: ContextTypes.DEFAULT_TYPE):
