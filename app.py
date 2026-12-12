@@ -1447,7 +1447,25 @@ async def install_chat_cleanup_tracking(application):
     return sent
 
   # PTB Bot objects use __slots__; patch the class, not the instance.
+  original_send_photo = bot_cls.send_photo
+
+  async def tracked_send_photo(bot_self, *args, **kwargs):
+    sent = await original_send_photo(bot_self, *args, **kwargs)
+    chat_id = kwargs.get("chat_id", args[0] if args else None)
+    if (
+        sent
+        and isinstance(kwargs.get("reply_markup"), InlineKeyboardMarkup)
+        and str(chat_id) in DB.get("users", {})
+    ):
+      info = DB["users"][str(chat_id)]
+      ids = info.setdefault("chat_inline_keyboard_message_ids", [])
+      ids.append(int(sent.message_id))
+      info["chat_inline_keyboard_message_ids"] = ids[-40:]
+      save_state(DB)
+    return sent
+
   bot_cls.send_message = tracked_send_message
+  bot_cls.send_photo = tracked_send_photo
   bot_cls._neuro_chat_tracking_installed = True
   application.bot_data["_neuro_chat_tracking"] = True
 
