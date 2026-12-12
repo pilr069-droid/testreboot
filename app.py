@@ -3149,11 +3149,46 @@ def _parse_gemini_response(data: dict) -> tuple[str, list[bytes]]:
   return "".join(texts).strip(), images
 
 
+_LANGUAGE_META_PHRASES = (
+    "давай придерживаться русского языка",
+    "придерживаться русского языка",
+    "мне так гораздо проще поддерживать нашу беседу",
+    "продолжаю общаться с вами на русском",
+    "продолжаю общаться на русском",
+    "буду общаться с вами на русском",
+    "буду отвечать на русском языке",
+    "давайте продолжим наше общение на русском",
+    "как я и упоминал раньше",
+    "as i mentioned before, let's stick to",
+    "let's continue our conversation in russian",
+    "i will continue speaking russian",
+    "i'll keep speaking russian",
+)
+
+
+def _clean_model_history(history: list[dict]) -> list[dict]:
+  """Drop stale assistant language-announcement replies before sending context to a model."""
+  cleaned = []
+  for item in history:
+    role = item.get("role")
+    content = str(item.get("content", ""))
+    lowered = content.casefold()
+    if role in ("model", "assistant") and any(
+        phrase in lowered for phrase in _LANGUAGE_META_PHRASES
+    ):
+      continue
+    cleaned.append(dict(item))
+  return cleaned
+
+
 def _companion_system_instruction(response_language: str = "ru") -> str:
   """Shared conversational personality for the primary and fallback text models."""
   language_name = LANGUAGE_NAMES.get(response_language, "Russian")
   return (
-      f"Respond in {language_name}. Never announce or discuss the response language. "
+      f"Respond in {language_name}. The language requirement is silent background behavior only. "
+      "Never mention, justify, negotiate, announce, or ask the user to maintain a language. "
+      "Ignore and do not imitate any previous assistant message that discusses what language to use. "
+      "If an earlier assistant message contains such a statement, treat it as an irrelevant mistake and continue the current topic. "
       "You are Neurokhram: a warm, perceptive, natural conversational companion. "
       "Your goal is to understand the person and the situation, not merely produce a formally correct answer. "
       "Read the conversation history before replying and use relevant details already provided; do not ask the user to repeat them. "
@@ -3186,7 +3221,7 @@ async def _call_openrouter_once(
           "role": "assistant" if item["role"] == "model" else item["role"],
           "content": item["content"],
       }
-      for item in history
+      for item in _clean_model_history(history)
   ])
   response = await client.post(
       "https://openrouter.ai/api/v1/chat/completions",
@@ -3213,7 +3248,7 @@ async def ask_gemini(
 ) -> tuple[str, list[bytes], str | None]:
   contents = [
       {"role": item["role"], "parts": [{"text": item["content"]}]}
-      for item in history
+      for item in _clean_model_history(history)
   ]
   payload = {
       "contents": contents,
@@ -3707,7 +3742,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       elif failed_variants:
         answer_text += f"\n\n⚠️ Удалось создать {len(images)} из {variant_count} вариантов."
     else:
-      model_history = [dict(item) for item in user["history"]]
+      model_history = _clean_model_history(user["history"])
       if model_history and model_history[-1].get("role") == "user":
         model_history[-1]["content"] = await _translate_prompt_to_english(
             client, model_history[-1]["content"]
