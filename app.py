@@ -3158,8 +3158,10 @@ async def _call_openrouter_once(
   messages = [{
       "role": "system",
       "content": (
-          f"Always reply in {language_name}. Keep the answer natural and clear. "
-          "Do not change language unless the user changes this setting."
+          f"Reply in {language_name}. Keep the answer natural and clear. "
+          "Never mention the selected language, language settings, or that you are following a language instruction. "
+          "Do not announce, explain, or repeat that you are speaking this language. "
+          "Just answer the user's actual message naturally."
       ),
   }]
   messages.extend([
@@ -3201,8 +3203,10 @@ async def ask_gemini(
       "contents": contents,
       "systemInstruction": {"parts": [{
           "text": (
-              f"Always answer the user in {language_name}. Keep the answer natural and clear. "
-              "Do not switch languages unless the user's language setting changes."
+              f"Answer in {language_name}. Keep the answer natural and clear. "
+              "Never mention the selected language, language settings, or that you are following a language instruction. "
+              "Do not announce, explain, or repeat that you are speaking this language. "
+              "Just answer the user's actual message naturally."
           )
       }]},
   }
