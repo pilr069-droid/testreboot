@@ -3596,7 +3596,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         continue
       if sent_photo.photo:
         user["image_generations"] = int(user.get("image_generations", 0)) + 1
-              image_entries = user.setdefault("image_history", [])
+        image_entries = user.setdefault("image_history", [])
         image_entries.append({
             "id": generated_image_id,
             "file_id": sent_photo.photo[-1].file_id,
