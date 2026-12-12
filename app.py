@@ -3742,11 +3742,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       elif failed_variants:
         answer_text += f"\n\n⚠️ Удалось создать {len(images)} из {variant_count} вариантов."
     else:
+      # Keep normal chat messages in the user's original language.
+      # Translation belongs only in image-generation prompt preparation;
+      # translating short chat messages corrupts names, slang, and word games.
       model_history = _clean_model_history(user["history"])
-      if model_history and model_history[-1].get("role") == "user":
-        model_history[-1]["content"] = await _translate_prompt_to_english(
-            client, model_history[-1]["content"]
-        )
       answer_text, images, used_fallback = await ask_gemini(
           client, model_id, model_history, user.get("language", "ru")
       )
