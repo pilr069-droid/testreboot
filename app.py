@@ -1438,11 +1438,16 @@ async def install_chat_cleanup_tracking(application):
     sent = await original_send_message(bot_self, *args, **kwargs)
     chat_id = kwargs.get("chat_id", args[0] if args else None)
     message_text = kwargs.get("text", args[1] if len(args) > 1 else None)
-    if sent and isinstance(message_text, str) and str(chat_id) in DB.get("users", {}):
+    if (
+        sent
+        and isinstance(message_text, str)
+        and isinstance(kwargs.get("reply_markup"), InlineKeyboardMarkup)
+        and str(chat_id) in DB.get("users", {})
+    ):
       info = DB["users"][str(chat_id)]
-      ids = info.setdefault("chat_text_message_ids", [])
+      ids = info.setdefault("chat_inline_keyboard_message_ids", [])
       ids.append(int(sent.message_id))
-      info["chat_text_message_ids"] = ids[-40:]
+      info["chat_inline_keyboard_message_ids"] = ids[-40:]
       save_state(DB)
     return sent
 
@@ -1478,18 +1483,31 @@ async def cleanup_previous_text_messages(update: Update, context: ContextTypes.D
   user = DB.get("users", {}).get(str(update.effective_user.id))
   if not isinstance(user, dict):
     return
-  previous_ids = list(user.get("chat_text_message_ids", []))
-  user["chat_text_message_ids"] = []
-  if message.text:
-    user["chat_text_message_ids"].append(int(message.message_id))
+
+  previous_ids = list(user.get("chat_inline_keyboard_message_ids", []))
+
+  # При нажатии inline-кнопки не трогаем сообщение: обработчик может
+  # превратить его в ответ бота через edit_message_text/edit_message_caption.
+  # Убираем его из очереди очистки, чтобы готовый ответ не удалился позже.
+  if update.callback_query:
+    current_id = int(message.message_id)
+    user["chat_inline_keyboard_message_ids"] = [
+        int(message_id) for message_id in previous_ids
+        if int(message_id) != current_id
+    ]
+    if len(user["chat_inline_keyboard_message_ids"]) != len(previous_ids):
+      save_state(DB)
+    return
+
+  # На новом сообщении пользователя удаляем только старые сообщения
+  # с inline-кнопками. Обычные ответы бота в эту очередь не попадают.
+  user["chat_inline_keyboard_message_ids"] = []
   save_state(DB)
   for message_id in previous_ids:
-    if int(message_id) == int(message.message_id):
-      continue
     try:
       await context.bot.delete_message(chat_id=chat.id, message_id=int(message_id))
     except Exception as exc:
-      print("Не удалось удалить старое текстовое сообщение:", type(exc).__name__)
+      print("Не удалось удалить старое сообщение с кнопками:", type(exc).__name__)
 
 
 async def auto_cleanup_incoming(update: Update, context: ContextTypes.DEFAULT_TYPE):
