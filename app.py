@@ -584,9 +584,6 @@ ACHIEVEMENTS = [
     ("referral_1", "Добро пожаловать, друг", "Получи первую успешную реферальную награду", "referrals_rewarded", 1, "🤝"),
     ("referral_5", "Объединяешь людей", "Получи 5 реферальных наград", "referrals_rewarded", 5, "🌟"),
     ("referral_10", "Амбассадор", "Получи 10 реферальных наград", "referrals_rewarded", 10, "🚀"),
-    ("bonus_1", "Первый подарок", "Забери ежедневный бонус", "daily_bonus_claims", 1, "🎁"),
-    ("bonus_7", "Верный друг", "Забери 7 ежедневных бонусов", "daily_bonus_claims", 7, "💜"),
-    ("bonus_30", "Постоянство", "Забери 30 ежедневных бонусов", "daily_bonus_claims", 30, "💎"),
     ("purchase_1", "Первая поддержка", "Оплати первую подписку", "paid_purchases", 1, "⭐"),
     ("purchase_5", "Покровитель", "Оплати 5 подписок", "paid_purchases", 5, "🏅"),
 ]
@@ -668,7 +665,7 @@ def main_keyboard(update: Update) -> ReplyKeyboardMarkup:
       ["🧹 Очистить память"],
       ["🖼 Мои генерации"],
       ["⭐ Тарифы", "👤 Профиль"],
-      ["🤖 Модели", "🎁 Ежедневный бонус"],
+      ["🤖 Модели"],
       ["📄 Документы"],
       ["🆘 Поддержка"],
   ]
@@ -1079,47 +1076,6 @@ async def show_generation_history(update: Update, context: ContextTypes.DEFAULT_
   )
 
 
-async def claim_daily_bonus(update: Update, context: ContextTypes.DEFAULT_TYPE):
-  if is_blocked_user(update):
-    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
-    return
-  user = get_user(update.effective_user.id, update.effective_user.username)
-  if user.get("lifetime_access"):
-    await update.message.reply_text(
-        "♾️ У тебя уже бессрочная подписка — ежедневный бонус не требуется.",
-        reply_markup=main_keyboard(update),
-    )
-    return
-
-  now = dt.datetime.now(dt.timezone.utc)
-  last_claim = parse_dt(user.get("last_daily_bonus_at"))
-  if last_claim:
-    next_claim = last_claim + dt.timedelta(hours=24)
-    if now < next_claim:
-      remaining = next_claim - now
-      total_minutes = int((remaining.total_seconds() + 59) // 60)
-      hours, minutes = divmod(total_minutes, 60)
-      await update.message.reply_text(
-          "🎁 Ты уже забрал сегодняшний бонус!\n"
-          f"Следующий можно получить примерно через {hours} ч. {minutes} мин.",
-          reply_markup=main_keyboard(update),
-      )
-      return
-
-  user["last_daily_bonus_at"] = now.isoformat()
-  user["daily_bonus_claims"] = int(user.get("daily_bonus_claims", 0)) + 1
-  sync_achievements(user)
-  until = grant_days(user, 1)
-  save_state(DB)
-  await update.message.reply_text(
-      "🎉 Ежедневный бонус получен!\n\n"
-      "На баланс подписки начислен **+1 день**. "
-      f"Новый срок действия: {until.strftime('%d.%m.%Y %H:%M UTC')}.\n\n"
-      "Возвращайся через 24 часа за следующим бонусом 💜",
-      parse_mode="Markdown",
-      reply_markup=main_keyboard(update),
-  )
-
 
 async def show_referral(update: Update, context: ContextTypes.DEFAULT_TYPE):
   if is_blocked_user(update):
@@ -1437,7 +1393,7 @@ def ui_menu_label(key: str, language: str) -> str:
           "⭐ Тарифы": "⭐ Plans", "🎟 Промокод": "🎟 Promo code",
           "👤 Профиль": "👤 Profile", "🤖 Модели": "🤖 Models",
           "🎁 Пригласить друга": "🎁 Invite a friend",
-          "🎁 Ежедневный бонус": "🎁 Daily bonus", "📄 Документы": "📄 Documents",
+          "📄 Документы": "📄 Documents",
           "🆘 Поддержка": "🆘 Support", "🛠 Админ-панель": "🛠 Admin panel",
       },
       "be": {
@@ -1449,7 +1405,7 @@ def ui_menu_label(key: str, language: str) -> str:
           "🎟 Промокод": "🎟 Прамакод", "👤 Профиль": "👤 Профіль",
           "🤖 Модели": "🤖 Мадэлі",
           "🎁 Пригласить друга": "🎁 Запрасіць сябра",
-          "🎁 Ежедневный бонус": "🎁 Штодзённы бонус", "📄 Документы": "📄 Дакументы",
+          "📄 Документы": "📄 Дакументы",
           "🆘 Поддержка": "🆘 Падтрымка", "🛠 Админ-панель": "🛠 Панэль адміністратара",
       },
       "uk": {
@@ -1461,7 +1417,7 @@ def ui_menu_label(key: str, language: str) -> str:
           "🎟 Промокод": "🎟 Промокод", "👤 Профиль": "👤 Профіль",
           "🤖 Модели": "🤖 Моделі",
           "🎁 Пригласить друга": "🎁 Запросити друга",
-          "🎁 Ежедневный бонус": "🎁 Щоденний бонус", "📄 Документы": "📄 Документи",
+          "📄 Документы": "📄 Документи",
           "🆘 Поддержка": "🆘 Підтримка", "🛠 Админ-панель": "🛠 Панель адміністратора",
       },
       "de": {
@@ -1473,7 +1429,7 @@ def ui_menu_label(key: str, language: str) -> str:
           "🎟 Промокод": "🎟 Promo-Code", "👤 Профиль": "👤 Profil",
           "🤖 Модели": "🤖 Modelle",
           "🎁 Пригласить друга": "🎁 Freunde einladen",
-          "🎁 Ежедневный бонус": "🎁 Tagesbonus", "📄 Документы": "📄 Dokumente",
+          "📄 Документы": "📄 Dokumente",
           "🆘 Поддержка": "🆘 Support", "🛠 Админ-панель": "🛠 Adminbereich",
       },
   }
@@ -3307,7 +3263,6 @@ MENU_BUTTONS = {
     "👤 Профиль": show_profile,
     "🆘 Поддержка": show_support,
     "🤖 Модели": choose_model,
-    "🎁 Ежедневный бонус": claim_daily_bonus,
     "🖼 Мои генерации": show_generation_history,
     "📄 Документы": show_documents,
     "🛠 Админ-панель": show_admin_panel,
@@ -4626,7 +4581,6 @@ def main():
   app.add_handler(CommandHandler("terms", show_terms))
   app.add_handler(CommandHandler("documents", show_documents))
   app.add_handler(CommandHandler("referral", show_referral))
-  app.add_handler(CommandHandler("bonus", claim_daily_bonus))
   app.add_handler(CommandHandler("achievements", show_achievements))
   app.add_handler(CommandHandler("model", choose_model))
   app.add_handler(CommandHandler("clear", clear_history))
