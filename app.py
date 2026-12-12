@@ -624,7 +624,6 @@ def sync_achievements(user: dict) -> list[tuple[str, str, str, int, str]]:
 
 
 def achievements_text(user: dict) -> str:
-  sync_achievements(user)
   unlocked = set(user.get("achievements_unlocked", []))
   points = 0
   lines = ["🏆 ДОСТИЖЕНИЯ НЕЙРОХРАМА", "━━━━━━━━━━━━━━━━━━"]
@@ -955,14 +954,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
   is_new_user = str(update.effective_user.id) not in DB.get("users", {})
   user = get_user(update.effective_user.id, update.effective_user.username)
   user["awaiting"] = None
-  if is_new_user and context.args:
-    referral_arg = context.args[0].strip()
-    if referral_arg.startswith("ref_") and referral_arg[4:].isdigit():
-      inviter_id = referral_arg[4:]
-      if inviter_id != str(update.effective_user.id):
-        inviter = DB.get("users", {}).get(inviter_id)
-        if inviter and not inviter.get("blocked"):
-          user["referred_by"] = inviter_id
   save_state(DB)
   model_label = MODELS[user["model"]][0]
   text = (
@@ -1342,8 +1333,6 @@ def profile_inline_keyboard() -> InlineKeyboardMarkup:
 
 def profile_tools_keyboard() -> InlineKeyboardMarkup:
   return InlineKeyboardMarkup([
-      [InlineKeyboardButton("🎁 Пригласить друга", callback_data="profile:referral")],
-      [InlineKeyboardButton("🏆 Достижения", callback_data="profile:achievements")],
       [InlineKeyboardButton("🎟 Активировать промокод", callback_data="profile:promo")],
       [InlineKeyboardButton("⭐ Избранные промпты", callback_data="profile:favorites")],
       [InlineKeyboardButton("✨ Улучшить промпт", callback_data="profile:enhance")],
@@ -1689,40 +1678,8 @@ async def successful_payment_handler(
   })
   del payment_rows[:-1000]
   user["paid_purchases"] = int(user.get("paid_purchases", 0)) + 1
-  sync_achievements(user)
   DB["total_stars"] = int(DB.get("total_stars", 0)) + int(sp.total_amount)
 
-  # Реферальная награда начисляется только после первой успешной оплаты
-  # приглашённого пользователя; один приглашённый аккаунт даёт одну награду.
-  inviter_id = str(user.get("referred_by", ""))
-  if inviter_id and not user.get("referral_rewarded"):
-    inviter = DB.get("users", {}).get(inviter_id)
-    if inviter and not inviter.get("blocked"):
-      inviter_days = 3
-      invited_days = 3
-      if not inviter.get("lifetime_access"):
-        grant_days(inviter, inviter_days)
-      if not user.get("lifetime_access"):
-        grant_days(user, invited_days)
-      user["referral_rewarded"] = True
-      user["referral_rewarded_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
-      inviter["referrals_rewarded"] = int(inviter.get("referrals_rewarded", 0)) + 1
-      sync_achievements(inviter)
-      save_state(DB)
-      try:
-        await context.bot.send_message(
-            chat_id=int(inviter_id),
-            text=(
-                "🎉 Твой друг впервые оплатил подписку в Нейрохраме! "
-                "Тебе начислено +3 дня."
-                if not inviter.get("lifetime_access")
-                else "🎉 Твой друг впервые оплатил подписку в Нейрохраме! Спасибо за приглашение."
-            ),
-        )
-      except Exception as exc:
-        print("Не удалось отправить реферальное уведомление:", type(exc).__name__)
-      if not user.get("lifetime_access"):
-        await update.message.reply_text("🎁 Бонус за приглашение: тебе начислено +3 дня подписки.")
   save_state(DB)
   await update.message.reply_text(
       f"🎉 Оплата прошла!\n\n{access_message}",
@@ -1872,17 +1829,6 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     save_state(DB)
   if user.get("blocked") and not is_admin(update):
     await query.edit_message_text("⛔ Доступ к Нейрохраму ограничен.")
-    return
-
-  if data == "achievements:refresh":
-    await edit_profile_message(
-        query,
-        achievements_text(user),
-        InlineKeyboardMarkup([
-            [InlineKeyboardButton("🔄 Обновить достижения", callback_data="achievements:refresh")],
-            [InlineKeyboardButton("⬅️ К инструментам профиля", callback_data="profile:tools")],
-        ]),
-    )
     return
 
   if data == "favorite:add":
@@ -2236,8 +2182,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       if sent.photo:
         user["requests_count"] = int(user.get("requests_count", 0)) + 1
         user["image_generations"] = int(user.get("image_generations", 0)) + 1
-        sync_achievements(user)
-        history = user.setdefault("image_history", [])
+              history = user.setdefault("image_history", [])
         history.append({
             "id": repeated_image_id,
             "file_id": sent.photo[-1].file_id,
@@ -2296,46 +2241,6 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         query,
         "🧰 ИНСТРУМЕНТЫ И БОНУСЫ\n\nВсе дополнительные возможности теперь собраны здесь.",
         profile_tools_keyboard(),
-    )
-    return
-
-  if data == "profile:referral":
-    user_id = str(query.from_user.id)
-    me = await context.bot.get_me()
-    referral_link = f"https://t.me/{me.username}?start=ref_{user_id}"
-    invited = [
-        info for info in DB.get("users", {}).values()
-        if str(info.get("referred_by", "")) == user_id
-    ]
-    rewarded = sum(1 for info in invited if info.get("referral_rewarded"))
-    referral_text = (
-        "🎁 РЕФЕРАЛЬНАЯ ПРОГРАММА «НЕЙРОХРАМ»\n\n"
-        "Приглашай друзей по своей ссылке. Когда новый пользователь впервые "
-        "оплатит подписку, каждому из вас начислится +3 дня, если у него нет бессрочного доступа.\n\n"
-        f"👥 Перешли по ссылке: {len(invited)}\n"
-        f"⭐ Успешных приглашений: {rewarded}\n\n"
-        "Твоя персональная ссылка:\n"
-        f"{referral_link}\n\n"
-        "Учитываются только новые аккаунты, впервые пришедшие по твоей ссылке."
-    )
-    await edit_profile_message(
-        query,
-        referral_text,
-        InlineKeyboardMarkup([
-            [InlineKeyboardButton("📤 Поделиться ссылкой", url=f"https://t.me/share/url?url={referral_link}")],
-            [InlineKeyboardButton("⬅️ К инструментам профиля", callback_data="profile:tools")],
-        ]),
-    )
-    return
-
-  if data == "profile:achievements":
-    await edit_profile_message(
-        query,
-        achievements_text(user),
-        InlineKeyboardMarkup([
-            [InlineKeyboardButton("🔄 Обновить достижения", callback_data="achievements:refresh")],
-            [InlineKeyboardButton("⬅️ К инструментам профиля", callback_data="profile:tools")],
-        ]),
     )
     return
 
@@ -3667,7 +3572,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
   user["history"].append({"role": "user", "content": user_text})
   user["history"] = user["history"][-MAX_HISTORY:]
   user["requests_count"] = int(user.get("requests_count", 0)) + 1
-  sync_achievements(user)
   save_state(DB)
 
   action = "upload_photo" if model_id == "cloudflare-flux-1-schnell" else "typing"
@@ -3806,8 +3710,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         continue
       if sent_photo.photo:
         user["image_generations"] = int(user.get("image_generations", 0)) + 1
-        sync_achievements(user)
-        image_entries = user.setdefault("image_history", [])
+              image_entries = user.setdefault("image_history", [])
         image_entries.append({
             "id": generated_image_id,
             "file_id": sent_photo.photo[-1].file_id,
@@ -4646,8 +4549,6 @@ def main():
   app.add_handler(CommandHandler("privacy", show_privacy))
   app.add_handler(CommandHandler("terms", show_terms))
   app.add_handler(CommandHandler("documents", show_documents))
-  app.add_handler(CommandHandler("referral", show_referral))
-  app.add_handler(CommandHandler("achievements", show_achievements))
   app.add_handler(CommandHandler("model", choose_model))
   app.add_handler(CommandHandler("clear", clear_history))
   app.add_handler(CommandHandler("admin", show_admin_panel))
