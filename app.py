@@ -542,7 +542,7 @@ def admin_user_card_text(target_id: str, info: dict) -> str:
       if str(ticket.get("user_id")) == str(target_id)
   ]
   open_tickets = sum(1 for ticket in user_tickets if ticket.get("status") == "open")
-  trial_status = "использован" if info.get("trial_used") else "не использован"
+  trial_status = "отключён"
   return (
       "👤 КАРТОЧКА ПОЛЬЗОВАТЕЛЯ\n"
       "━━━━━━━━━━━━━━━━━━\n"
@@ -1193,7 +1193,7 @@ def profile_text(user: dict, telegram_user) -> str:
       if str(ticket.get("user_id")) == str(telegram_user.id)
   ]
   open_tickets = sum(1 for ticket in ticket_counts if ticket.get("status") == "open")
-  trial_status = "уже использована" if user.get("trial_used") else "доступна"
+  trial_status = "отключён"
   username = f"@{telegram_user.username}" if telegram_user.username else "не указан"
   created_at = parse_dt(user.get("created_at"))
   created_text = created_at.strftime("%d.%m.%Y") if created_at else "не указана"
