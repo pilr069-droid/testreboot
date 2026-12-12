@@ -2068,7 +2068,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
       if sent.photo:
         user["requests_count"] = int(user.get("requests_count", 0)) + 1
         user["image_generations"] = int(user.get("image_generations", 0)) + 1
-              history = user.setdefault("image_history", [])
+        history = user.setdefault("image_history", [])
         history.append({
             "id": repeated_image_id,
             "file_id": sent.photo[-1].file_id,
