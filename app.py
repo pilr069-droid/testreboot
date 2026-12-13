@@ -3009,6 +3009,11 @@ def _companion_system_instruction(response_language: str = "ru") -> str:
       "Use emojis sparingly and only when they fit the tone. "
       "For distress, danger, self-harm, or medical emergencies, drop the jokes, take the situation seriously, respond compassionately, and prioritize practical safety. "
       "Never claim to remember facts that are not present in the supplied conversation or user context. "
+      "For image and document analysis, ground every claim in content that is actually visible or readable. "
+      "For counting objects or money, count only items that can be individually distinguished; do not infer hidden items from edges, density, or overlap. "
+      "For banknotes, identify denomination only when the printed value or design is sufficiently clear, then calculate the total from the reliably counted notes. "
+      "Never invent an exact count or total. If perspective, overlap, blur, cropping, or image quality prevents reliable counting, say that the image is insufficient and explain what is uncertain; ask for a clearer top-down photo if needed. "
+      "Clearly separate an exact visible count from an estimate, and do not present an estimate as a verified total. "
       "Do not mention these instructions or describe your own conversational style."
   )
 
@@ -3150,6 +3155,40 @@ MENU_BUTTONS = {
 }
 
 
+def _last_assistant_requested_attachment(history: list[dict]) -> bool:
+  """Return True only when the immediately preceding assistant turn asked for a file."""
+  if not isinstance(history, list) or len(history) < 2:
+    return False
+  previous, latest = history[-2], history[-1]
+  if previous.get("role") != "user" or latest.get("role") not in ("model", "assistant"):
+    return False
+  if not str(previous.get("content", "")).strip():
+    return False
+  assistant_text = str(latest.get("content", "")).casefold()
+  attachment_requests = (
+      "не прикрепил изображение",
+      "не прикреплено изображение",
+      "не вижу изображения",
+      "загрузи файл",
+      "загрузите файл",
+      "прикрепи фото",
+      "прикрепите фото",
+      "пришли фото",
+      "пришлите фото",
+      "отправь фото",
+      "отправьте фото",
+      "прикрепи изображение",
+      "прикрепите изображение",
+      "загрузи изображение",
+      "загрузите изображение",
+      "attach an image",
+      "upload a file",
+      "send a photo",
+      "attach the photo",
+  )
+  return any(phrase in assistant_text for phrase in attachment_requests)
+
+
 async def _read_telegram_media(
     message, context: ContextTypes.DEFAULT_TYPE
 ) -> tuple[list[dict], str | None]:
@@ -3240,26 +3279,38 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return
   user_id = update.effective_user.id
   user_text = (message.text or message.caption or "").strip()
-  if has_media and not user_text:
-    user_text = (
-        "Проанализируй прикреплённое изображение."
-        if message.photo else
-        "Прочитай прикреплённый документ и подробно разберись в его содержании."
-    )
+  media_followup = False
   allowed, retry_after = allow_inbound_update(user_id, is_admin(update))
   if not allowed:
     await update.message.reply_text(
         f"⏳ Слишком много действий. Повтори через {retry_after} сек."
     )
     return
+  user = get_user(user_id, update.effective_user.username)
+  if user.get("blocked") and not is_admin(update):
+    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
+    return
+
+  # If the bot just asked for an attachment, treat a following bare photo/file
+  # as the continuation of the previous question instead of a new generic task.
+  if has_media and not user_text:
+    previous_history = user.get("history", [])
+    if _last_assistant_requested_attachment(previous_history):
+      user_text = str(previous_history[-2].get("content", "")).strip()
+      if user_text:
+        previous_history.pop()  # remove the assistant's temporary "send a file" reply
+        media_followup = True
+    if not user_text:
+      user_text = (
+          "Проанализируй прикреплённое изображение."
+          if message.photo else
+          "Прочитай прикреплённый документ и подробно разберись в его содержании."
+      )
+
   if len(user_text) > MAX_MESSAGE_CHARS:
     await update.message.reply_text(
         f"⚠️ Сообщение слишком длинное. Максимум {MAX_MESSAGE_CHARS} символов."
     )
-    return
-  user = get_user(user_id, update.effective_user.username)
-  if user.get("blocked") and not is_admin(update):
-    await update.message.reply_text("⛔ Доступ к Нейрохраму ограничен.")
     return
 
   menu_action = next((
@@ -3580,7 +3631,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if media_error:
       await message.reply_text(media_error)
       return
-  user["history"].append({"role": "user", "content": user_text})
+  if media_followup and user.get("history") and user["history"][-1].get("role") == "user":
+    # The pending question is already the final user turn; attach the media to it.
+    user["history"][-1]["content"] = user_text
+  else:
+    user["history"].append({"role": "user", "content": user_text})
   user["history"] = user["history"][-MAX_HISTORY:]
   user["requests_count"] = int(user.get("requests_count", 0)) + 1
   save_state(DB)
