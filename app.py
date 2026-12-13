@@ -5,6 +5,8 @@ from collections import deque
 import io
 import json
 import mimetypes
+import zipfile
+import xml.etree.ElementTree as ET
 import os
 import sys
 import hmac
@@ -2918,13 +2920,20 @@ async def _call_gemini_once(
 ) -> dict:
   url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
   is_image_model = "nano" in model_id.lower() or "image" in model_id.lower()
+  request_text_size = sum(
+      len(part.get("text", ""))
+      for item in payload.get("contents", [])
+      for part in item.get("parts", [])
+  )
   has_inline_media = any(
       "inlineData" in part or "inline_data" in part
       for item in payload.get("contents", [])
       for part in item.get("parts", [])
   )
-  # Image generation and multimodal analysis need more time than text-only chat.
-  timeout = 180.0 if is_image_model else (90.0 if has_inline_media else REQUEST_TIMEOUT)
+  # Image generation and file analysis need more time than text-only chat.
+  timeout = 180.0 if is_image_model else (
+      90.0 if has_inline_media or request_text_size > 10000 else REQUEST_TIMEOUT
+  )
   resp = await client.post(
       url, params={"key": GEMINI_API_KEY}, json=payload, timeout=timeout
   )
@@ -3162,12 +3171,13 @@ async def _read_telegram_media(
     )
     file_size = getattr(media_file, "file_size", None)
     supported_types = {
-        "application/pdf", "text/plain", "image/jpeg", "image/png",
-        "image/webp", "image/gif",
+        "application/pdf", "text/plain",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "image/jpeg", "image/png", "image/webp", "image/gif",
     }
     if mime_type not in supported_types:
       return [], (
-          "⚠️ Этот формат пока не поддерживается. Отправь PDF, TXT "
+          "⚠️ Этот формат пока не поддерживается. Отправь PDF, DOCX, TXT "
           "или изображение (JPG, PNG, WEBP)."
       )
   else:
@@ -3181,6 +3191,33 @@ async def _read_telegram_media(
   raw_bytes = bytes(await telegram_file.download_as_bytearray())
   if len(raw_bytes) > max_media_bytes:
     return [], "⚠️ Файл слишком большой. Максимальный размер — 15 МБ."
+
+  if mime_type == "text/plain":
+    try:
+      text_content = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+      return [], "⚠️ Не удалось прочитать TXT. Сохрани файл в кодировке UTF-8."
+    return [{"text": f"Содержимое TXT-файла:\n{text_content}"}], None
+
+  if mime_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+    try:
+      with zipfile.ZipFile(io.BytesIO(raw_bytes)) as archive:
+        document_xml = archive.read("word/document.xml")
+      root = ET.fromstring(document_xml)
+      namespace = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+      paragraphs = []
+      for paragraph in root.findall(".//w:p", namespace):
+        paragraph_text = "".join(
+            node.text or "" for node in paragraph.findall(".//w:t", namespace)
+        )
+        if paragraph_text.strip():
+          paragraphs.append(paragraph_text)
+      document_text = "\n".join(paragraphs)
+      if not document_text.strip():
+        return [], "⚠️ В DOCX не найден читаемый текст."
+      return [{"text": f"Содержимое DOCX-документа:\n{document_text}"}], None
+    except (KeyError, zipfile.BadZipFile, ET.ParseError):
+      return [], "⚠️ Не удалось разобрать DOCX-файл. Проверь, что документ не повреждён."
 
   return [{
       "inlineData": {
