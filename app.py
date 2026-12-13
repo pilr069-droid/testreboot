@@ -3306,6 +3306,18 @@ async def handle_business_update(update: Update, context: ContextTypes.DEFAULT_T
   if not connection_id:
     return
   connection_info = DB.get("business_connections", {}).get(connection_id)
+  # The bot may have been connected before Business updates were handled. In that
+  # case Telegram has already emitted the connection update; the configured admin
+  # ID lets us safely recover the owner identity from incoming Business updates.
+  if not isinstance(connection_info, dict) and ADMIN_ID is not None:
+    connection_info = {
+        "owner_id": ADMIN_ID,
+        "enabled": True,
+        "can_read_messages": True,
+        "can_reply": False,
+    }
+    DB.setdefault("business_connections", {})[connection_id] = connection_info
+    save_state(DB)
   if not isinstance(connection_info, dict):
     return
   if not connection_info.get("enabled") or not connection_info.get("can_read_messages"):
