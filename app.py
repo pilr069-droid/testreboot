@@ -3197,6 +3197,8 @@ async def _read_telegram_media(
       text_content = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:
       return [], "⚠️ Не удалось прочитать TXT. Сохрани файл в кодировке UTF-8."
+    if len(text_content) > 50000:
+      text_content = text_content[:50000] + "\n\n[Текст обрезан: достигнут лимит 50 000 символов.]"
     return [{"text": f"Содержимое TXT-файла:\n{text_content}"}], None
 
   if mime_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
@@ -3215,6 +3217,8 @@ async def _read_telegram_media(
       document_text = "\n".join(paragraphs)
       if not document_text.strip():
         return [], "⚠️ В DOCX не найден читаемый текст."
+      if len(document_text) > 50000:
+        document_text = document_text[:50000] + "\n\n[Текст обрезан: достигнут лимит 50 000 символов.]"
       return [{"text": f"Содержимое DOCX-документа:\n{document_text}"}], None
     except (KeyError, zipfile.BadZipFile, ET.ParseError):
       return [], "⚠️ Не удалось разобрать DOCX-файл. Проверь, что документ не повреждён."
