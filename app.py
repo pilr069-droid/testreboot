@@ -4,6 +4,7 @@ import datetime as dt
 from collections import deque
 import io
 import json
+import mimetypes
 import os
 import sys
 import hmac
@@ -3035,12 +3036,16 @@ async def _call_openrouter_once(
 
 
 async def ask_gemini(
-    client: httpx.AsyncClient, model_id: str, history: list[dict], response_language: str = "ru"
+    client: httpx.AsyncClient, model_id: str, history: list[dict],
+    response_language: str = "ru", media_parts: list[dict] | None = None,
 ) -> tuple[str, list[bytes], str | None]:
-  contents = [
-      {"role": item["role"], "parts": [{"text": item["content"]}]}
-      for item in _clean_model_history(history)
-  ]
+  cleaned_history = _clean_model_history(history)
+  contents = []
+  for index, item in enumerate(cleaned_history):
+    parts = [{"text": item["content"]}]
+    if index == len(cleaned_history) - 1 and media_parts:
+      parts.extend(media_parts)
+    contents.append({"role": item["role"], "parts": parts})
   payload = {
       "contents": contents,
       "systemInstruction": {"parts": [{
@@ -3127,11 +3132,70 @@ MENU_BUTTONS = {
 }
 
 
+async def _read_telegram_media(
+    message, context: ContextTypes.DEFAULT_TYPE
+) -> tuple[list[dict], str | None]:
+  """Download an incoming Telegram photo/document and prepare Gemini inlineData."""
+  media_file = None
+  mime_type = None
+  file_size = None
+
+  if message.photo:
+    media_file = message.photo[-1]
+    mime_type = "image/jpeg"
+    file_size = getattr(media_file, "file_size", None)
+  elif message.document:
+    media_file = message.document
+    mime_type = (
+        message.document.mime_type
+        or mimetypes.guess_type(message.document.file_name or "")[0]
+        or "application/octet-stream"
+    )
+    file_size = getattr(media_file, "file_size", None)
+    supported_types = {
+        "application/pdf", "text/plain", "image/jpeg", "image/png",
+        "image/webp", "image/gif",
+    }
+    if mime_type not in supported_types:
+      return [], (
+          "⚠️ Этот формат пока не поддерживается. Отправь PDF, TXT "
+          "или изображение (JPG, PNG, WEBP)."
+      )
+  else:
+    return [], None
+
+  max_media_bytes = 15 * 1024 * 1024
+  if file_size and file_size > max_media_bytes:
+    return [], "⚠️ Файл слишком большой. Максимальный размер — 15 МБ."
+
+  telegram_file = await context.bot.get_file(media_file.file_id)
+  raw_bytes = bytes(await telegram_file.download_as_bytearray())
+  if len(raw_bytes) > max_media_bytes:
+    return [], "⚠️ Файл слишком большой. Максимальный размер — 15 МБ."
+
+  return [{
+      "inlineData": {
+          "mimeType": mime_type,
+          "data": base64.b64encode(raw_bytes).decode("ascii"),
+      }
+  }], None
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-  if not update.message or not update.message.text:
+  if not update.message:
+    return
+  message = update.message
+  has_media = bool(message.photo or message.document)
+  if not message.text and not message.caption and not has_media:
     return
   user_id = update.effective_user.id
-  user_text = update.message.text.strip()
+  user_text = (message.text or message.caption or "").strip()
+  if has_media and not user_text:
+    user_text = (
+        "Проанализируй прикреплённое изображение."
+        if message.photo else
+        "Прочитай прикреплённый документ и подробно разберись в его содержании."
+    )
   allowed, retry_after = allow_inbound_update(user_id, is_admin(update))
   if not allowed:
     await update.message.reply_text(
@@ -3455,12 +3519,23 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
   client = get_http_client(context)
   model_label, model_id = MODELS[user["model"]]
+  media_parts = []
+  if has_media:
+    try:
+      media_parts, media_error = await _read_telegram_media(message, context)
+    except Exception as media_exc:
+      print("Ошибка загрузки входящего файла:", type(media_exc).__name__)
+      await message.reply_text("⚠️ Не удалось прочитать файл из Telegram. Попробуй отправить его ещё раз.")
+      return
+    if media_error:
+      await message.reply_text(media_error)
+      return
   user["history"].append({"role": "user", "content": user_text})
   user["history"] = user["history"][-MAX_HISTORY:]
   user["requests_count"] = int(user.get("requests_count", 0)) + 1
   save_state(DB)
 
-  action = "upload_photo" if model_id == "cloudflare-flux-1-schnell" else "typing"
+  action = "upload_photo" if (model_id == "cloudflare-flux-1-schnell" and not media_parts) or has_media else "typing"
   try:
     await context.bot.send_chat_action(
         chat_id=update.effective_chat.id, action=action
@@ -3469,7 +3544,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     pass
 
   try:
-    if model_id == "cloudflare-flux-1-schnell":
+    if model_id == "cloudflare-flux-1-schnell" and not media_parts:
       generation_status = await update.message.reply_text(
           "🔍 Проверяю описание и подготавливаю запрос для генерации…"
       )
@@ -3536,8 +3611,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
       # Translation belongs only in image-generation prompt preparation;
       # translating short chat messages corrupts names, slang, and word games.
       model_history = _clean_model_history(user["history"])
+      analysis_model_id = (
+          MODELS["flash"][1]
+          if model_id == "cloudflare-flux-1-schnell" else model_id
+      )
+      if has_media and model_id == "cloudflare-flux-1-schnell":
+        model_label = f"{MODELS['flash'][0]} · анализ файлов"
       answer_text, images, used_fallback = await ask_gemini(
-          client, model_id, model_history, user.get("language", "ru")
+          client, analysis_model_id, model_history,
+          user.get("language", "ru"), media_parts=media_parts,
       )
     if used_fallback:
       answer_text = (
@@ -4444,6 +4526,9 @@ def main():
       MessageHandler(filters.SUCCESSFUL_PAYMENT, successful_payment_handler)
   )
   app.add_handler(CallbackQueryHandler(callback_router))
+  app.add_handler(
+      MessageHandler(filters.PHOTO | filters.Document.ALL, handle_message)
+  )
   app.add_handler(
       MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message)
   )
