@@ -1390,6 +1390,10 @@ async def cleanup_previous_text_messages(update: Update, context: ContextTypes.D
 
 
 async def auto_cleanup_incoming(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  # Business updates belong to managed customer chats, not the bot's own DM.
+  # Never apply the regular bot-chat cleanup queue to those conversations.
+  if update.business_message or update.business_connection:
+    return
   await cleanup_previous_text_messages(update, context)
 
 
