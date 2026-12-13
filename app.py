@@ -2918,8 +2918,13 @@ async def _call_gemini_once(
 ) -> dict:
   url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
   is_image_model = "nano" in model_id.lower() or "image" in model_id.lower()
-  # Image generation may take considerably longer than a text response.
-  timeout = 180.0 if is_image_model else REQUEST_TIMEOUT
+  has_inline_media = any(
+      "inlineData" in part or "inline_data" in part
+      for item in payload.get("contents", [])
+      for part in item.get("parts", [])
+  )
+  # Image generation and multimodal analysis need more time than text-only chat.
+  timeout = 180.0 if is_image_model else (90.0 if has_inline_media else REQUEST_TIMEOUT)
   resp = await client.post(
       url, params={"key": GEMINI_API_KEY}, json=payload, timeout=timeout
   )
@@ -3089,6 +3094,10 @@ async def ask_gemini(
 
   if is_image_model:
     return "⚠️ Nano Banana не смогла создать изображение. Проверь запрос и попробуй ещё раз.", [], None
+
+  if media_parts:
+    # A text-only fallback cannot inspect the attachment; never answer as if it had.
+    return error_message, [], None
 
   try:
     answer = await _call_openrouter_once(client, history, response_language)
