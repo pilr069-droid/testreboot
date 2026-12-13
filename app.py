@@ -3275,6 +3275,28 @@ async def _read_telegram_media(
   }], None
 
 
+async def send_business_notice(context, connection_id, chat_id, owner_id, text):
+  """Send status/errors into the managed chat; DM owner only if Business send fails."""
+  try:
+    await context.bot.send_message(
+        chat_id=chat_id,
+        business_connection_id=connection_id,
+        text=text,
+        disable_web_page_preview=True,
+    )
+    return True
+  except Exception as exc:
+    print("Не удалось отправить Business-уведомление в чат:", type(exc).__name__)
+    try:
+      await context.bot.send_message(
+          chat_id=int(owner_id),
+          text="⚠️ Не получилось написать в подключённый чат от твоего имени. " + text,
+      )
+    except Exception as fallback_exc:
+      print("Не удалось отправить резервное уведомление владельцу:", type(fallback_exc).__name__)
+    return False
+
+
 async def handle_business_update(update: Update, context: ContextTypes.DEFAULT_TYPE):
   """Collect permitted Telegram Business private-chat text and run owner-only GPT analysis."""
   connection = update.business_connection
@@ -3396,17 +3418,17 @@ async def handle_business_update(update: Update, context: ContextTypes.DEFAULT_T
   )
   # A direct prompt such as ".гпт как дела?" must work even before any
   # chat history has been collected. Context is optional, not a prerequisite.
-  if not OPENROUTER_API_KEY:
-    await context.bot.send_message(
-        chat_id=int(owner_id),
-        text="⚠️ Для GPT-разбора не настроен OPENROUTER_API_KEY в Railway.",
+  if not connection_info.get("can_reply"):
+    await send_business_notice(
+        context, connection_id, message.chat.id, owner_id,
+        "⚠️ Не могу ответить от твоего имени: у Нейрохрама нет разрешения на отправку сообщений в этом чате. Проверь права автоматизации чатов Telegram Business.",
     )
     return
 
-  if not connection_info.get("can_reply"):
-    await context.bot.send_message(
-        chat_id=int(owner_id),
-        text="⚠️ У Нейрохрама нет права can_reply в этой Business-связи. Разреши отправку сообщений от твоего имени в настройках автоматизации чатов и переподключи бота.",
+  if not OPENROUTER_API_KEY:
+    await send_business_notice(
+        context, connection_id, message.chat.id, owner_id,
+        "⚠️ GPT сейчас не настроен: отсутствует ключ OpenRouter на сервере. Сообщи владельцу бота.",
     )
     return
   is_legal_request = any(
@@ -3474,9 +3496,9 @@ async def handle_business_update(update: Update, context: ContextTypes.DEFAULT_T
       raise RuntimeError("GPT вернул пустой ответ")
   except Exception as exc:
     print("Ошибка Business GPT reply:", type(exc).__name__)
-    await context.bot.send_message(
-        chat_id=int(owner_id),
-        text="⚠️ Не удалось подготовить ответ GPT. Проверь доступность OpenRouter и повтори команду позже.",
+    await send_business_notice(
+        context, connection_id, message.chat.id, owner_id,
+        "⚠️ Не удалось подготовить ответ GPT. Попробуй повторить команду чуть позже.",
     )
     return
 
