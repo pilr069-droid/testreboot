@@ -21,7 +21,7 @@ ADMIN_ID_RAW = os.getenv("ADMIN_ID", "").strip()
 ADMIN_ID = int(ADMIN_ID_RAW) if ADMIN_ID_RAW.isdigit() else None
 MODEL_DEFAULT = os.getenv("OPENROUTER_MODEL", "openrouter/auto").strip()
 DB_PATH = Path(os.getenv("DB_PATH", "/data/roleplay.sqlite3"))
-MAX_HISTORY = max(4, min(80, int(os.getenv("MAX_HISTORY_MESSAGES", "30"))))
+MAX_HISTORY = max(4, min(80, int(os.getenv("MAX_HISTORY_MESSAGES", "60"))))
 MAX_MESSAGE = 6000
 MAX_REPLY_TOKENS = max(128, min(4000, int(os.getenv("MAX_REPLY_TOKENS", "1400"))))
 
@@ -290,10 +290,15 @@ async def ask_model(uid, prompt, image_data=None, save=True, username=""):
     if not answer:
         raise RuntimeError("Empty model response")
     if save:
-        save_turn(uid, prompt, answer)
+        # Keep a readable marker in the transcript when the user sent an image.
+        # The binary image itself is not retained; only the prompt and model reply are.
+        saved_prompt = str(prompt)
+        if image_data:
+            saved_prompt = (saved_prompt + "\n[Пользователь прикрепил изображение; файл изображения не сохраняется.]").strip()
+        save_turn(uid, saved_prompt, answer)
         with connect() as db:
             db.execute("INSERT INTO request_logs(user_id,username,model,prompt,answer,created_at) VALUES(?,?,?,?,?,?)",
-                       (uid, username, payload["model"], str(prompt)[:12000], answer[:20000], now()))
+                       (uid, username, payload["model"], saved_prompt[:12000], answer[:20000], now()))
             db.execute("DELETE FROM request_logs WHERE id NOT IN (SELECT id FROM request_logs ORDER BY id DESC LIMIT 2000)")
     return answer
 
