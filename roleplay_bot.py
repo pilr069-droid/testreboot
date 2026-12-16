@@ -451,6 +451,46 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text("📖 Пиши действия и реплики от лица своего героя. Создай персонажа, выбери сюжет и начинай. «Новый эпизод» очищает только переписку, не профиль героя.", reply_markup=profile_inline())
         return
     action = q.data.split(":", 1)[1]
+    if action == "tickets":
+        with connect() as db:
+            rows = db.execute("SELECT id,user_id,username FROM support_tickets WHERE status='open' ORDER BY id DESC LIMIT 20").fetchall()
+        buttons = [[InlineKeyboardButton(f"🎫 #{r['id']} · {('@'+r['username']) if r['username'] else r['user_id']}", callback_data=f"adm:ticket:{r['id']}")] for r in rows]
+        buttons += [[InlineKeyboardButton("📁 Закрытые тикеты", callback_data="adm:closed_tickets")],
+                    [InlineKeyboardButton("⬅️ Назад", callback_data="adm:home")]]
+        await q.edit_message_text("🎫 ОТКРЫТЫЕ ОБРАЩЕНИЯ\n\n" + ("\n".join(f"#{r['id']} · ID {r['user_id']}" for r in rows) or "Открытых обращений нет."), reply_markup=InlineKeyboardMarkup(buttons))
+        return
+    if action == "closed_tickets":
+        with connect() as db:
+            rows = db.execute("SELECT id,user_id,username FROM support_tickets WHERE status='closed' ORDER BY id DESC LIMIT 20").fetchall()
+        buttons = [[InlineKeyboardButton(f"📁 #{r['id']} · {r['user_id']}", callback_data=f"adm:ticket:{r['id']}")] for r in rows]
+        buttons.append([InlineKeyboardButton("⬅️ К открытым", callback_data="adm:tickets")])
+        await q.edit_message_text("📁 ЗАКРЫТЫЕ ТИКЕТЫ", reply_markup=InlineKeyboardMarkup(buttons))
+        return
+    if action.startswith("ticket:"):
+        await send_support_ticket_view(q, context, int(action.split(":")[1]), owner=True)
+        return
+    if action.startswith("ticket_reply:"):
+        tid = int(action.split(":")[1])
+        with connect() as db:
+            ticket = db.execute("SELECT status FROM support_tickets WHERE id=?", (tid,)).fetchone()
+        if not ticket or ticket["status"] != "open":
+            await q.edit_message_text("Тикет закрыт или не найден.", reply_markup=admin_kb())
+            return
+        context.user_data["support_admin_reply"] = tid
+        await q.edit_message_text(f"✍️ Напиши ответ для тикета #{tid}. Для отмены — «отмена».")
+        return
+    if action.startswith("ticket_close:"):
+        tid = int(action.split(":")[1])
+        with connect() as db:
+            db.execute("UPDATE support_tickets SET status='closed',closed_at=? WHERE id=? AND status='open'", (now(),tid))
+            ticket = db.execute("SELECT user_id FROM support_tickets WHERE id=?", (tid,)).fetchone()
+        if ticket:
+            try:
+                await context.bot.send_message(ticket["user_id"], f"🔒 Тикет #{tid} закрыт поддержкой. Если понадобится помощь — нажми «🆘 Поддержка».")
+            except Exception:
+                log.exception("Failed to notify ticket closure")
+        await q.edit_message_text(f"✅ Тикет #{tid} закрыт.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ К тикетам", callback_data="adm:tickets")]]))
+        return
     if action == "stats":
         with connect() as db:
             total = db.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
