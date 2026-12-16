@@ -374,12 +374,12 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "3. Пиши реплики и действия от лица своего героя.\n"
         "4. «Новый эпизод» очищает историю, но не удаляет героя.\n\n"
         "Команды: /start — меню, /reset — очистить историю, /admin — панель владельца.",
-        reply_markup=main_menu())
+        reply_markup=main_menu(update.effective_user.id))
 
 async def reset_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     register(update.effective_user)
     clear_history(update.effective_user.id)
-    await update.message.reply_text("🧹 История очищена. Твой персонаж и выбранный мир сохранены.", reply_markup=main_menu())
+    await update.message.reply_text("🧹 История очищена. Твой персонаж и выбранный мир сохранены.", reply_markup=main_menu(update.effective_user.id))
 
 async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not admin(update.effective_user.id):
@@ -685,7 +685,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.pop("profile_wizard", None)
             await update.message.reply_text(
                 f"✅ Персонаж {wizard['data'].get('name','Герой')} создан!\n\nТеперь выбери мир или начинай первую сцену.",
-                reply_markup=main_menu())
+                reply_markup=main_menu(update.effective_user.id))
         return
     menu_actions = {
         "🎭 Начать ролевую": "start_roleplay",
@@ -709,7 +709,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif action == "support":
             await show_support(update, context)
         elif action == "start_roleplay":
-            await update.message.reply_text("🎬 Отлично. Опиши первую сцену, действие или реплику своего героя.", reply_markup=main_menu())
+            await update.message.reply_text("🎬 Отлично. Опиши первую сцену, действие или реплику своего героя.", reply_markup=main_menu(update.effective_user.id))
         elif action == "profile":
             profile, scenario = get_profile(user.id)
             await update.message.reply_text(
@@ -727,7 +727,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("🖼 Отправь фотографию сюда. Можешь добавить подпись с вопросом или описанием.")
         elif action == "reset":
             clear_history(user.id)
-            await update.message.reply_text("🧹 История очищена. Профиль персонажа сохранён.", reply_markup=main_menu())
+            await update.message.reply_text("🧹 История очищена. Профиль персонажа сохранён.", reply_markup=main_menu(update.effective_user.id))
         elif action == "help":
             await help_cmd(update, context)
         return
@@ -756,7 +756,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             profile["channel_url"] = "https://t.me/" + channel
             profile["channel_profile"] = result[:10000]
             save_profile(user.id, profile=profile)
-            await update.message.reply_text("Изучил " + str(len(posts)) + " доступных публикаций и сохранил профиль манеры общения.\n\n" + result[:2800], reply_markup=main_menu())
+            await update.message.reply_text("Изучил " + str(len(posts)) + " доступных публикаций и сохранил профиль манеры общения.\n\n" + result[:2800], reply_markup=main_menu(update.effective_user.id))
         except Exception:
             log.exception("Public channel import failed")
             await update.message.reply_text("Не удалось прочитать канал. Проверь публичную ссылку и попробуй позже.")
