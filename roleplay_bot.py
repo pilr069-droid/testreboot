@@ -584,9 +584,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(prompt) > MAX_MESSAGE:
         await update.message.reply_text(f"Сообщение слишком длинное. Максимум {MAX_MESSAGE} символов.")
         return
+    image_data = None
+    if update.message.photo:
+        photo = update.message.photo[-1]
+        telegram_file = await context.bot.get_file(photo.file_id)
+        raw = await telegram_file.download_as_bytearray()
+        image_data = base64.b64encode(bytes(raw)).decode("ascii")
+        if not prompt:
+            prompt = "Опиши изображение и выдели детали, полезные для ролевого персонажа."
     await context.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
     try:
-        answer = await ask_model(user.id, prompt)
+        answer = await ask_model(user.id, prompt, image_data=image_data)
     except httpx.HTTPStatusError as exc:
         log.exception("OpenRouter HTTP %s", exc.response.status_code)
         await update.message.reply_text(f"⚠️ Ошибка модели (HTTP {exc.response.status_code}). Проверь модель и баланс OpenRouter.")
@@ -609,7 +617,7 @@ def main():
     app.add_handler(CommandHandler("reset", reset_cmd))
     app.add_handler(CommandHandler("admin", admin_cmd))
     app.add_handler(CallbackQueryHandler(admin_callback, pattern=r"^(adm|ui):"))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    app.add_handler(MessageHandler((filters.TEXT | filters.PHOTO) & ~filters.COMMAND, handle_message))
     app.add_error_handler(error_handler)
     log.info("Roleplay bot starting; DB=%s; model=%s", DB_PATH, setting("model"))
     app.run_polling(allowed_updates=Update.ALL_TYPES)
