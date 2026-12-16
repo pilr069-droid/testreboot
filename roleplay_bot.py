@@ -4,7 +4,7 @@ import logging
 import base64
 import re
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 import httpx
 from bs4 import BeautifulSoup
@@ -263,7 +263,7 @@ def system_prompt(uid=None):
 
 Правила: реагируй конкретно на последнее сообщение и продолжай текущую сцену. Не выдумывай внезапно рюкзаки, планы, встречи и события, которых не было в контексте. Не используй заготовки вроде «ты как раз вовремя» или «что нового?» без причины. Не начинай обычный диалог с повторного приветствия. Не пересказывай реплику пользователя; дай естественную реакцию и продвинь сцену на один небольшой шаг. Не управляй его персонажем и не приписывай ему мысли. Сохраняй манеру речи из канала, но не выдумывай факты о реальном человеке. Все персонажи в романтических или сексуальных сюжетах должны быть вымышленными совершеннолетними (18+). Соблюдай правила и ограничения выбранного API-провайдера."""
 
-async def ask_model(uid, prompt, image_data=None, save=True):
+async def ask_model(uid, prompt, image_data=None, save=True, username=""):
     msgs = [{"role": "system", "content": system_prompt(uid)}] + history(uid)
     content = prompt
     if image_data:
@@ -293,7 +293,7 @@ async def ask_model(uid, prompt, image_data=None, save=True):
         save_turn(uid, prompt, answer)
         with connect() as db:
             db.execute("INSERT INTO request_logs(user_id,username,model,prompt,answer,created_at) VALUES(?,?,?,?,?,?)",
-                       (uid, "", payload["model"], str(prompt)[:12000], answer[:20000], now()))
+                       (uid, username, payload["model"], str(prompt)[:12000], answer[:20000], now()))
             db.execute("DELETE FROM request_logs WHERE id NOT IN (SELECT id FROM request_logs ORDER BY id DESC LIMIT 2000)")
     return answer
 
@@ -524,15 +524,15 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             requests_total = db.execute("SELECT COUNT(*) n FROM request_logs").fetchone()["n"]
             open_tickets = db.execute("SELECT COUNT(*) n FROM support_tickets WHERE status='open'").fetchone()["n"]
         await q.edit_message_text(
-            "📊 СТАТИСТИКА · SKSHAA RP\\n"
-            f"👥 Пользователей: {total}\\n"
-            f"🟢 Активны за 24 часа: {active24}\\n"
-            f"🚫 Заблокированы: {blocked}\\n"
-            f"⚡ Запросов всего: {requests_total}\\n"
-            f"📅 Запросов за 24 часа: {requests24}\\n"
-            f"📈 Запросов за 7 дней: {requests7}\\n"
-            f"💬 Сообщений в переписках: {messages_total}\\n"
-            f"🎫 Открытых тикетов: {open_tickets}\\n"
+            "📊 СТАТИСТИКА · SKSHAA RP\n"
+            f"👥 Пользователей: {total}\n"
+            f"🟢 Активны за 24 часа: {active24}\n"
+            f"🚫 Заблокированы: {blocked}\n"
+            f"⚡ Запросов всего: {requests_total}\n"
+            f"📅 Запросов за 24 часа: {requests24}\n"
+            f"📈 Запросов за 7 дней: {requests7}\n"
+            f"💬 Сообщений в переписках: {messages_total}\n"
+            f"🎫 Открытых тикетов: {open_tickets}\n"
             f"🧠 Модель: {setting('model')}",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Назад", callback_data="adm:home")]]))
         return
@@ -544,7 +544,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"🧾 #{r['id']} · {('@'+r['username']) if r['username'] else r['user_id']} · {r['created_at'][:16].replace('T',' ')}",
             callback_data=f"adm:log:{r['id']}")] for r in rows]
         buttons.append([InlineKeyboardButton("⬅️ В админку", callback_data="adm:home")])
-        await q.edit_message_text(f"🧾 ЖУРНАЛ ЗАПРОСОВ · SKSHAA RP\\nВсего записей: {total}\\nПоследние 15 запросов:",
+        await q.edit_message_text(f"🧾 ЖУРНАЛ ЗАПРОСОВ · SKSHAA RP\nВсего записей: {total}\nПоследние 15 запросов:",
                                   reply_markup=InlineKeyboardMarkup(buttons))
         return
     if action.startswith("log:"):
@@ -554,12 +554,12 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not entry:
             await q.edit_message_text("Запись не найдена.", reply_markup=admin_kb())
             return
-        details = (f"🧾 ЗАПРОС #{entry['id']}\\n"
-                   f"👤 Пользователь: @{entry['username'] or 'не указан'} · ID {entry['user_id']}\\n"
-                   f"🤖 Модель: {entry['model']}\\n"
-                   f"🕒 Время: {entry['created_at']}\\n\\n"
-                   f"💬 ЗАПРОС:\\n{entry['prompt']}\\n\\n"
-                   f"🤖 ОТВЕТ:\\n{entry['answer']}")
+        details = (f"🧾 ЗАПРОС #{entry['id']}\n"
+                   f"👤 Пользователь: @{entry['username'] or 'не указан'} · ID {entry['user_id']}\n"
+                   f"🤖 Модель: {entry['model']}\n"
+                   f"🕒 Время: {entry['created_at']}\n\n"
+                   f"💬 ЗАПРОС:\n{entry['prompt']}\n\n"
+                   f"🤖 ОТВЕТ:\n{entry['answer']}")
         await q.edit_message_text(details[:3900], reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("⬅️ К журналу", callback_data="adm:logs")],
             [InlineKeyboardButton("🏠 Админка", callback_data="adm:home")]]))
@@ -576,7 +576,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"💬 {name} · {r['rows_count']} сообщ.",
                 callback_data=f"adm:chat:{r['user_id']}:0")])
         buttons.append([InlineKeyboardButton("⬅️ В админку", callback_data="adm:home")])
-        await q.edit_message_text("💬 ИСТОРИИ ПЕРЕПИСОК · SKSHAA RP\\nВыбери пользователя:",
+        await q.edit_message_text("💬 ИСТОРИИ ПЕРЕПИСОК · SKSHAA RP\nВыбери пользователя:",
                                   reply_markup=InlineKeyboardMarkup(buttons))
         return
     if action.startswith("chat:"):
@@ -592,18 +592,18 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text("Пользователь не найден.", reply_markup=admin_kb())
             return
         label = ("@" + user_row["username"]) if user_row["username"] else (user_row["first_name"] or "без имени")
-        lines = [f"💬 ИСТОРИЯ: {label} · ID {target_id}\\nВсего сообщений: {total}\\n"]
+        lines = [f"💬 ИСТОРИЯ: {label} · ID {target_id}\nВсего сообщений: {total}\n"]
         for row in reversed(rows):
             role = "👤 Пользователь" if row["role"] == "user" else "🤖 SKSHAA RP"
             stamp = row["created_at"][:16].replace("T", " ")
-            lines.append(f"[{stamp}] {role}:\\n{row['content']}")
+            lines.append(f"[{stamp}] {role}:\n{row['content']}")
         buttons = []
         if offset + 12 < total:
             buttons.append([InlineKeyboardButton("⬅️ Старее", callback_data=f"adm:chat:{target_id}:{offset+12}")])
         if offset > 0:
             buttons.append([InlineKeyboardButton("Новее ➡️", callback_data=f"adm:chat:{target_id}:{max(0,offset-12)}")])
         buttons.append([InlineKeyboardButton("👥 К списку", callback_data="adm:chats")])
-        await q.edit_message_text("\\n\\n".join(lines)[-3900:],
+        await q.edit_message_text("\n\n".join(lines)[-3900:],
                                   reply_markup=InlineKeyboardMarkup(buttons))
         return
     if action == "users":
@@ -882,10 +882,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             prompt = "Опиши изображение и выдели детали, полезные для ролевого персонажа."
     await context.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
     try:
-        answer = await ask_model(user.id, prompt, image_data=image_data)
-        with connect() as db:
-            db.execute("UPDATE request_logs SET username=? WHERE id=(SELECT MAX(id) FROM request_logs WHERE user_id=?)",
-                       (user.username or "", user.id))
+        answer = await ask_model(user.id, prompt, image_data=image_data, username=user.username or "")
     except httpx.HTTPStatusError as exc:
         log.exception("OpenRouter HTTP %s", exc.response.status_code)
         await update.message.reply_text(f"⚠️ Ошибка модели (HTTP {exc.response.status_code}). Проверь модель и баланс OpenRouter.")
