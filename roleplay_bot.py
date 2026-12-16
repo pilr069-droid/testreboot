@@ -256,16 +256,30 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("⛔ Доступ к боту ограничен администрацией.")
         return
     await update.message.reply_text(
-        f"Привет. Я {setting('character_name')}.\n\nОпиши действие или реплику своего персонажа — начнём историю.\n"
-        "/reset — начать заново; /help — помощь.")
+        "🌙 Добро пожаловать в ROLEPLAY STUDIO!\n\n"
+        "Здесь ты создаёшь собственного героя, выбираешь мир и проживаешь историю вместе с ИИ-персонажами.\n\n"
+        "Начни с создания персонажа или выбери готовый сюжет. Всё можно изменить позже.",
+        reply_markup=main_menu())
+    await update.message.reply_text(
+        "🎭 ТВОЯ ИСТОРИЯ НАЧИНАЕТСЯ ЗДЕСЬ\n\n"
+        "Выбери действие ниже. Я буду вести мир и других персонажей, "
+        "а решения за твоего героя остаются за тобой.",
+        reply_markup=welcome_inline())
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Пиши действия и реплики своего персонажа.\n/reset — очистить личную историю.\n/help — помощь.")
+    await update.message.reply_text(
+        "📖 КАК ИГРАТЬ\n\n"
+        "1. Создай персонажа — имя, внешность, характер и предыстория.\n"
+        "2. Выбери мир или сюжет.\n"
+        "3. Пиши реплики и действия от лица своего героя.\n"
+        "4. «Новый эпизод» очищает историю, но не удаляет героя.\n\n"
+        "Команды: /start — меню, /reset — очистить историю, /admin — панель владельца.",
+        reply_markup=main_menu())
 
 async def reset_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     register(update.effective_user)
     clear_history(update.effective_user.id)
-    await update.message.reply_text("🧹 Твоя история очищена.")
+    await update.message.reply_text("🧹 История очищена. Твой персонаж и выбранный мир сохранены.", reply_markup=main_menu())
 
 async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not admin(update.effective_user.id):
@@ -277,6 +291,33 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     if not admin(q.from_user.id):
+        return
+    if q.data.startswith("ui:"):
+        parts = q.data.split(":")
+        action = parts[1]
+        uid = q.from_user.id
+        if action == "home":
+            context.user_data.pop("profile_wizard", None)
+            await q.edit_message_text("🎭 ГЛАВНОЕ МЕНЮ\n\nВыбери, с чего продолжить.", reply_markup=welcome_inline())
+        elif action == "profile":
+            context.user_data["profile_wizard"] = {"index": 0, "data": {}}
+            await q.edit_message_text("✨ СОЗДАНИЕ ПЕРСОНАЖА\n\nШаг 1 из 4\n\n" + PROFILE_STEPS[0][1],
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Отмена", callback_data="ui:home")]]))
+        elif action == "scenarios":
+            await q.edit_message_text("🌍 ВЫБЕРИ МИР ДЛЯ ИСТОРИИ\n\nСюжет можно будет сменить в любой момент.", reply_markup=scenarios_inline())
+        elif action == "scenario" and len(parts) > 2 and parts[2].isdigit():
+            index = int(parts[2])
+            if 0 <= index < len(SCENARIOS):
+                save_profile(uid, scenario=SCENARIOS[index])
+                await q.edit_message_text("✅ Мир выбран.\n\n" + SCENARIOS[index] + "\n\nМожешь начинать историю!", reply_markup=profile_inline())
+        elif action == "quick":
+            save_profile(uid, scenario="Повседневность: современный мир, неожиданные встречи и события.")
+            await q.edit_message_text("⚡ БЫСТРЫЙ СТАРТ\n\nМир выбран. Напиши первую сцену или действие своего персонажа. Персонажа можно создать позже через меню.", reply_markup=profile_inline())
+        elif action == "settings":
+            profile, scenario = get_profile(uid)
+            await q.edit_message_text(f"⚙️ ТВОИ НАСТРОЙКИ\n\nПерсонаж: {profile.get('name') or 'не создан'}\nМир: {scenario}\nПамять: включена\n\nИстория хранится отдельно для каждого пользователя.", reply_markup=profile_inline())
+        elif action == "help":
+            await q.edit_message_text("📖 Пиши действия и реплики от лица своего героя. Создай персонажа, выбери сюжет и начинай. «Новый эпизод» очищает только переписку, не профиль героя.", reply_markup=profile_inline())
         return
     action = q.data.split(":", 1)[1]
     if action == "stats":
@@ -404,6 +445,58 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("⛔ Доступ к боту ограничен администрацией.")
         return
     prompt = (update.message.text or "").strip()
+    wizard = context.user_data.get("profile_wizard")
+    if wizard is not None:
+        key, question = PROFILE_STEPS[wizard["index"]]
+        value = prompt.strip()
+        if not value:
+            await update.message.reply_text("Напиши значение или «пропустить».")
+            return
+        if value.lower() in ("пропустить", "нет", "—") and key in ("appearance", "backstory"):
+            value = ""
+        if key == "name" and len(value) > 60:
+            await update.message.reply_text("Имя должно быть не длиннее 60 символов.")
+            return
+        wizard["data"][key] = value
+        wizard["index"] += 1
+        if wizard["index"] < len(PROFILE_STEPS):
+            next_key, next_question = PROFILE_STEPS[wizard["index"]]
+            await update.message.reply_text(f"✨ Шаг {wizard['index']+1} из 4\n\n{next_question}")
+        else:
+            save_profile(user.id, profile=wizard["data"])
+            context.user_data.pop("profile_wizard", None)
+            await update.message.reply_text(
+                f"✅ Персонаж {wizard['data'].get('name','Герой')} создан!\n\nТеперь выбери мир или начинай первую сцену.",
+                reply_markup=main_menu())
+        return
+    menu_actions = {
+        "🎭 Начать ролевую": "start_roleplay",
+        "🧍 Мой персонаж": "profile",
+        "🌍 Выбрать сюжет": "scenarios",
+        "⚙️ Настройки": "settings",
+        "🧹 Новый эпизод": "reset",
+        "❔ Помощь": "help",
+    }
+    if prompt in menu_actions:
+        action = menu_actions[prompt]
+        if action == "start_roleplay":
+            await update.message.reply_text("🎬 Отлично. Опиши первую сцену, действие или реплику своего героя.", reply_markup=main_menu())
+        elif action == "profile":
+            profile, scenario = get_profile(user.id)
+            await update.message.reply_text(
+                f"🧍 ТВОЙ ПЕРСОНАЖ\nИмя: {profile.get('name') or 'не задано'}\nВнешность: {profile.get('appearance') or 'не задана'}\nХарактер: {profile.get('personality') or 'не задан'}\nПредыстория: {profile.get('backstory') or 'не задана'}",
+                reply_markup=profile_inline())
+        elif action == "scenarios":
+            await update.message.reply_text("🌍 Выбери мир:", reply_markup=scenarios_inline())
+        elif action == "settings":
+            profile, scenario = get_profile(user.id)
+            await update.message.reply_text(f"⚙️ Настройки\nМир: {scenario}\nПерсонаж: {profile.get('name') or 'не создан'}", reply_markup=profile_inline())
+        elif action == "reset":
+            clear_history(user.id)
+            await update.message.reply_text("🧹 История очищена. Профиль персонажа сохранён.", reply_markup=main_menu())
+        elif action == "help":
+            await help_cmd(update, context)
+        return
     if not prompt:
         await update.message.reply_text("Пока принимаю только текстовые сообщения.")
         return
@@ -434,7 +527,7 @@ def main():
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("reset", reset_cmd))
     app.add_handler(CommandHandler("admin", admin_cmd))
-    app.add_handler(CallbackQueryHandler(admin_callback, pattern=r"^adm:"))
+    app.add_handler(CallbackQueryHandler(admin_callback, pattern=r"^(adm|ui):"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     app.add_error_handler(error_handler)
     log.info("Roleplay bot starting; DB=%s; model=%s", DB_PATH, setting("model"))
