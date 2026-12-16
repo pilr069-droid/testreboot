@@ -37,7 +37,7 @@ if ADMIN_ID is None:
     raise RuntimeError("Set your numeric Telegram ADMIN_ID")
 
 DEFAULTS = {
-    "character_name": "Алекс",
+    "character_name": "Рассказчик",
     "personality": "Живой, самостоятельный персонаж с собственными взглядами, эмоциями и манерой речи.",
     "appearance": "",
     "backstory": "",
@@ -77,6 +77,7 @@ def init_db():
         db.execute("CREATE TABLE IF NOT EXISTS user_profiles(user_id INTEGER PRIMARY KEY, profile_json TEXT NOT NULL, scenario TEXT NOT NULL)")
         for k, v in DEFAULTS.items():
             db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
+        db.execute("UPDATE settings SET value=? WHERE key=? AND value=?", ("Рассказчик", "character_name", "Алекс"))
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -351,7 +352,7 @@ def admin_kb():
     ])
 
 def admin_home():
-    return (f"👑 ПАНЕЛЬ ВЛАДЕЛЬЦА\n\nПерсонаж: {setting('character_name')}\n"
+    return (f"👑 ПАНЕЛЬ ВЛАДЕЛЬЦА\n\nПерсонаж: {'не настроен' if setting('character_name') == 'Рассказчик' else setting('character_name')}\n"
             f"Модель: {setting('model')}\nТемпература: {setting('temperature')}\n\nВыбери действие.")
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
