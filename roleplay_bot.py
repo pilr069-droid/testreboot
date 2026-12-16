@@ -548,8 +548,38 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif action == "help":
             await help_cmd(update, context)
         return
-    if not prompt:
-        await update.message.reply_text("Пока принимаю только текстовые сообщения.")
+    if context.user_data.get("await_channel_url"):
+        context.user_data.pop("await_channel_url", None)
+        match = re.search(r"(?:https?://)?t\.me/(?:s/)?([A-Za-z0-9_]{5,})", prompt)
+        if not match:
+            await update.message.reply_text("Не распознал ссылку. Пришли публичную ссылку вида https://t.me/channelname.")
+            return
+        channel = match.group(1)
+        try:
+            async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers={"User-Agent":"Mozilla/5.0"}) as client:
+                response = await client.get("https://t.me/s/" + channel)
+                response.raise_for_status()
+            soup = BeautifulSoup(response.text, "html.parser")
+            posts = [el.get_text(" ", strip=True) for el in soup.select(".tgme_widget_message_text")]
+            posts = [p for p in posts if p][:35]
+            if not posts:
+                await update.message.reply_text("Не удалось получить публикации. Канал может быть закрытым, пустым или ограниченным.")
+                return
+            source = "\n\n".join("Публикация " + str(i+1) + ": " + p[:1800] for i,p in enumerate(posts))
+            analysis = ("Проанализируй публичные публикации. Составь компактный профиль персонажа: характер, манера речи, длина фраз, лексика, юмор, эмоциональность, интересы и повторяющиеся темы. Разделяй наблюдения и предположения, не выдумывай биографию. Не копируй посты дословно.\n\n" + source)
+            await context.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
+            result = await ask_model(user.id, analysis)
+            profile, scenario = get_profile(user.id)
+            profile["channel_url"] = "https://t.me/" + channel
+            profile["channel_profile"] = result[:10000]
+            save_profile(user.id, profile=profile)
+            await update.message.reply_text("Изучил " + str(len(posts)) + " доступных публикаций и сохранил профиль манеры общения.\n\n" + result[:2800], reply_markup=main_menu())
+        except Exception:
+            log.exception("Public channel import failed")
+            await update.message.reply_text("Не удалось прочитать канал. Проверь публичную ссылку и попробуй позже.")
+        return
+    if not prompt and not update.message.photo:
+        await update.message.reply_text("Напиши сообщение или отправь фотографию.")
         return
     if len(prompt) > MAX_MESSAGE:
         await update.message.reply_text(f"Сообщение слишком длинное. Максимум {MAX_MESSAGE} символов.")
