@@ -57,6 +57,14 @@ def connect():
 def init_db():
     with connect() as db:
         db.execute("PRAGMA journal_mode=WAL")
+        db.execute("""CREATE TABLE IF NOT EXISTS support_tickets(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+            username TEXT, status TEXT NOT NULL DEFAULT 'open',
+            created_at TEXT NOT NULL, closed_at TEXT)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS support_messages(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER NOT NULL,
+            sender TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL)""")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_support_user ON support_tickets(user_id,status)")
         db.execute("""CREATE TABLE IF NOT EXISTS users(
             user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT,
             joined_at TEXT NOT NULL, last_seen TEXT NOT NULL,
@@ -140,13 +148,17 @@ def save_profile(uid, profile=None, scenario=None):
             ON CONFLICT(user_id) DO UPDATE SET profile_json=excluded.profile_json,scenario=excluded.scenario""",
             (uid, json.dumps(profile, ensure_ascii=False), scenario))
 
-def main_menu():
-    return ReplyKeyboardMarkup([
+def main_menu(uid=None):
+    rows = [
         [KeyboardButton("🎭 Начать ролевую"), KeyboardButton("🧍 Мой персонаж")],
         [KeyboardButton("🌍 Выбрать сюжет"), KeyboardButton("⚙️ Настройки")],
         [KeyboardButton("📡 Изучить канал"), KeyboardButton("🖼 Фото персонажа")],
         [KeyboardButton("🧹 Новый эпизод"), KeyboardButton("❔ Помощь")],
-    ], resize_keyboard=True, input_field_placeholder="Напиши действие или выбери меню…")
+        [KeyboardButton("🆘 Поддержка")],
+    ]
+    if uid == ADMIN_ID:
+        rows.append([KeyboardButton("👑 Админ-панель")])
+    return ReplyKeyboardMarkup(rows, resize_keyboard=True, input_field_placeholder="Напиши действие или выбери меню…")
 
 def welcome_inline():
     return InlineKeyboardMarkup([
@@ -298,7 +310,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🌙 Добро пожаловать в ROLEPLAY STUDIO!\n\n"
         "Здесь ты создаёшь собственного героя, выбираешь мир и проживаешь историю вместе с ИИ-персонажами.\n\n"
         "Начни с создания персонажа или выбери готовый сюжет. Всё можно изменить позже.",
-        reply_markup=main_menu())
+        reply_markup=main_menu(update.effective_user.id))
     await update.message.reply_text(
         "🎭 ТВОЯ ИСТОРИЯ НАЧИНАЕТСЯ ЗДЕСЬ\n\n"
         "Выбери действие ниже. Я буду вести мир и других персонажей, "
@@ -530,10 +542,19 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🖼 Фото персонажа": "photo",
         "🧹 Новый эпизод": "reset",
         "❔ Помощь": "help",
+        "🆘 Поддержка": "support",
+        "👑 Админ-панель": "admin",
     }
     if prompt in menu_actions:
         action = menu_actions[prompt]
-        if action == "start_roleplay":
+        if action == "admin":
+            if not admin(user.id):
+                await update.message.reply_text("⛔ Нет доступа.")
+            else:
+                await update.message.reply_text(admin_home(), reply_markup=admin_kb())
+        elif action == "support":
+            await show_support(update, context)
+        elif action == "start_roleplay":
             await update.message.reply_text("🎬 Отлично. Опиши первую сцену, действие или реплику своего героя.", reply_markup=main_menu())
         elif action == "profile":
             profile, scenario = get_profile(user.id)
