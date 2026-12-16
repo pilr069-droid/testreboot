@@ -280,6 +280,54 @@ async def ask_model(uid, prompt, image_data=None, save=True):
         save_turn(uid, prompt, answer)
     return answer
 
+async def show_support(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if register(update.effective_user) and not admin(uid):
+        await update.message.reply_text("⛔ Доступ к боту ограничен.")
+        return
+    with connect() as db:
+        ticket = db.execute("SELECT id FROM support_tickets WHERE user_id=? AND status='open' ORDER BY id DESC LIMIT 1",(uid,)).fetchone()
+    if ticket:
+        tid = ticket["id"]
+        await update.message.reply_text(
+            f"🎫 У тебя уже открыт тикет #{tid}. Можешь продолжить переписку или посмотреть обращение.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✍️ Написать поддержке", callback_data=f"support:reply:{tid}")],
+                                                [InlineKeyboardButton("📄 Открыть тикет", callback_data=f"support:view:{tid}")]]))
+    else:
+        context.user_data["support_new"] = True
+        await update.message.reply_text("🆘 ПОДДЕРЖКА\n\nОпиши проблему одним сообщением. Обращение попадёт владельцу бота, и ответ придёт сюда.\n\nДля отмены напиши «отмена».")
+
+async def notify_admin_ticket(context, tid, uid, username, message, new_ticket=False):
+    heading = "🎫 НОВОЕ ОБРАЩЕНИЕ" if new_ticket else "💬 НОВОЕ СООБЩЕНИЕ В ТИКЕТЕ"
+    text = f"{heading} #{tid}\nПользователь: @{username or 'не указан'} · ID {uid}\n\n{message[:3000]}"
+    await context.bot.send_message(ADMIN_ID, text, reply_markup=InlineKeyboardMarkup([
+        [InlineKeyboardButton("Открыть тикет", callback_data=f"adm:ticket:{tid}")]]))
+
+async def send_support_ticket_view(query, context, tid, owner=False):
+    with connect() as db:
+        ticket = db.execute("SELECT * FROM support_tickets WHERE id=?", (tid,)).fetchone()
+        msgs = db.execute("SELECT sender,text FROM support_messages WHERE ticket_id=? ORDER BY id", (tid,)).fetchall()
+    if not ticket or (not owner and ticket["user_id"] != query.from_user.id):
+        await query.edit_message_text("Тикет не найден или у тебя нет доступа.")
+        return
+    lines = [f"🎫 ТИКЕТ #{tid}", f"Статус: {'🟢 открыт' if ticket['status']=='open' else '⚫ закрыт'}",
+             f"Пользователь ID: {ticket['user_id']}", ""]
+    for m in msgs[-12:]:
+        lines.append(("👤 Пользователь" if m["sender"]=="user" else "👑 Поддержка") + ":\n" + m["text"])
+    if owner:
+        buttons = []
+        if ticket["status"] == "open":
+            buttons += [[InlineKeyboardButton("✍️ Ответить", callback_data=f"adm:ticket_reply:{tid}")],
+                        [InlineKeyboardButton("🔒 Закрыть тикет", callback_data=f"adm:ticket_close:{tid}")]]
+        buttons.append([InlineKeyboardButton("⬅️ К тикетам", callback_data="adm:tickets")])
+    else:
+        buttons = []
+        if ticket["status"] == "open":
+            buttons.append([InlineKeyboardButton("✍️ Ответить в тикет", callback_data=f"support:reply:{tid}")])
+        buttons.append([InlineKeyboardButton("⬅️ Закрыть", callback_data="support:home")])
+    await query.edit_message_text("\n".join(lines)[-3900:], reply_markup=InlineKeyboardMarkup(buttons))
+
+
 def admin_kb():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("📊 Статистика", callback_data="adm:stats"),
@@ -289,6 +337,7 @@ def admin_kb():
         [InlineKeyboardButton("✍️ Стиль", callback_data="adm:style"),
          InlineKeyboardButton("🧠 Модель", callback_data="adm:model")],
         [InlineKeyboardButton("🌡 Температура", callback_data="adm:temperature")],
+        [InlineKeyboardButton("🎫 Поддержка", callback_data="adm:tickets")],
         [InlineKeyboardButton("🚫 Блок", callback_data="adm:block"),
          InlineKeyboardButton("🔓 Разблок", callback_data="adm:unblock")],
         [InlineKeyboardButton("🧹 История юзера", callback_data="adm:clear"),
