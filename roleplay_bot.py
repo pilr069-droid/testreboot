@@ -353,7 +353,20 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text("⚡ БЫСТРЫЙ СТАРТ\n\nМир выбран. Напиши первую сцену или действие своего персонажа. Персонажа можно создать позже через меню.", reply_markup=profile_inline())
         elif action == "settings":
             profile, scenario = get_profile(uid)
-            await q.edit_message_text(f"⚙️ ТВОИ НАСТРОЙКИ\n\nПерсонаж: {profile.get('name') or 'не создан'}\nМир: {scenario}\nПамять: включена\n\nИстория хранится отдельно для каждого пользователя.", reply_markup=profile_inline())
+            await q.edit_message_text(f"⚙️ НАСТРОЙКИ\n\nПерсонаж: {profile.get('name') or 'не создан'}\nМир: {scenario}\nСтиль: {profile.get('reply_style')}\nКанал: {profile.get('channel_url') or 'не подключён'}", reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🎨 Все стили", callback_data="ui:styles")],
+                [InlineKeyboardButton("📡 Изучить канал", callback_data="ui:channel")],
+                [InlineKeyboardButton("⬅️ Главное меню", callback_data="ui:home")]]))
+        elif action == "styles":
+            await q.edit_message_text("🎨 ВЫБЕРИ МАНЕРУ ОБЩЕНИЯ", reply_markup=styles_inline())
+        elif action == "style" and len(parts) > 2 and parts[2] in STYLE_PRESETS:
+            profile, scenario = get_profile(uid)
+            profile["reply_style"] = STYLE_PRESETS[parts[2]][0]
+            save_profile(uid, profile=profile)
+            await q.edit_message_text("✅ Стиль изменён: " + profile["reply_style"], reply_markup=styles_inline())
+        elif action == "channel":
+            context.user_data["await_channel_url"] = True
+            await q.edit_message_text("📡 Пришли ссылку на публичный Telegram-канал (например, https://t.me/channelname). Я изучу доступные публикации и составлю профиль манеры общения.")
         elif action == "help":
             await q.edit_message_text("📖 Пиши действия и реплики от лица своего героя. Создай персонажа, выбери сюжет и начинай. «Новый эпизод» очищает только переписку, не профиль героя.", reply_markup=profile_inline())
         return
