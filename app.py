@@ -3400,7 +3400,7 @@ def build_owner_diagnostics_report() -> str:
       "• Контекст Business-чатов хранится до 7 дней, максимум 60 сообщений на чат и до 150 чатов.",
       "• Это данные внутренней базы. Полные технические runtime/build-логи Railway здесь не хранятся и из этой команды не читаются.",
   ]
-  return "\\n".join(lines)[:3800]
+  return "\n".join(lines)[:3800]
 
 
 async def handle_business_update(update: Update, context: ContextTypes.DEFAULT_TYPE):
