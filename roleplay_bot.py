@@ -290,7 +290,7 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
-    if not admin(q.from_user.id):
+    if q.data.startswith("adm:") and not admin(q.from_user.id):
         return
     if q.data.startswith("ui:"):
         parts = q.data.split(":")
