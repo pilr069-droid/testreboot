@@ -615,7 +615,54 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if blocked and not admin(user.id):
         await update.message.reply_text("⛔ Доступ к боту ограничен администрацией.")
         return
-    prompt = (update.message.text or "").strip()
+    prompt = (update.message.text or update.message.caption or "").strip()
+    if prompt.lower() in ("отмена", "/cancel") and any(context.user_data.get(k) for k in ("support_new","support_reply","support_admin_reply")):
+        for key in ("support_new","support_reply","support_admin_reply"):
+            context.user_data.pop(key, None)
+        await update.message.reply_text("Действие отменено.", reply_markup=main_menu(user.id))
+        return
+    if context.user_data.get("support_new") or context.user_data.get("support_reply"):
+        is_new = bool(context.user_data.pop("support_new", False))
+        tid = context.user_data.pop("support_reply", None)
+        if not prompt:
+            await update.message.reply_text("Отправь текстовое сообщение.")
+            return
+        with connect() as db:
+            if is_new:
+                cur = db.execute("INSERT INTO support_tickets(user_id,username,status,created_at) VALUES(?,?, 'open', ?)",
+                                 (user.id,user.username or "",now()))
+                tid = cur.lastrowid
+            ticket = db.execute("SELECT status FROM support_tickets WHERE id=? AND user_id=?", (tid,user.id)).fetchone()
+            if not ticket or ticket["status"] != "open":
+                await update.message.reply_text("Тикет закрыт или не найден.")
+                return
+            db.execute("INSERT INTO support_messages(ticket_id,sender,text,created_at) VALUES(?,?,?,?)",
+                       (tid,"user",prompt[:MAX_MESSAGE],now()))
+        try:
+            await notify_admin_ticket(context,tid,user.id,user.username or "",prompt,new_ticket=is_new)
+        except Exception:
+            log.exception("Could not notify owner about support ticket")
+        await update.message.reply_text(f"✅ Сообщение добавлено в тикет #{tid}. Ответ поддержки придёт сюда.", reply_markup=main_menu(user.id))
+        return
+    if admin(user.id) and context.user_data.get("support_admin_reply"):
+        tid = context.user_data.pop("support_admin_reply")
+        with connect() as db:
+            ticket = db.execute("SELECT user_id,status FROM support_tickets WHERE id=?", (tid,)).fetchone()
+            if ticket and ticket["status"] == "open":
+                db.execute("INSERT INTO support_messages(ticket_id,sender,text,created_at) VALUES(?,?,?,?)",
+                           (tid,"admin",prompt[:MAX_MESSAGE],now()))
+        if not ticket or ticket["status"] != "open":
+            await update.message.reply_text("Тикет закрыт или не найден.", reply_markup=admin_kb())
+            return
+        try:
+            await context.bot.send_message(ticket["user_id"],f"💬 Ответ поддержки по тикету #{tid}:\n\n{prompt}",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✍️ Ответить",callback_data=f"support:reply:{tid}")]]))
+            result = "Ответ доставлен."
+        except Exception:
+            log.exception("Could not deliver support reply")
+            result = "Не удалось доставить ответ пользователю."
+        await update.message.reply_text(f"✅ Ответ по тикету #{tid} сохранён. {result}", reply_markup=admin_kb())
+        return
     wizard = context.user_data.get("profile_wizard")
     if wizard is not None:
         key, question = PROFILE_STEPS[wizard["index"]]
@@ -752,7 +799,7 @@ def main():
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("reset", reset_cmd))
     app.add_handler(CommandHandler("admin", admin_cmd))
-    app.add_handler(CallbackQueryHandler(admin_callback, pattern=r"^(adm|ui):"))
+    app.add_handler(CallbackQueryHandler(admin_callback, pattern=r"^(adm|ui|support):"))
     app.add_handler(MessageHandler((filters.TEXT | filters.PHOTO) & ~filters.COMMAND, handle_message))
     app.add_error_handler(error_handler)
     log.info("Roleplay bot starting; DB=%s; model=%s", DB_PATH, setting("model"))
