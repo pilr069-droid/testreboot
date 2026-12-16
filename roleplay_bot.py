@@ -391,6 +391,24 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     if q.data.startswith("adm:") and not admin(q.from_user.id):
+        await q.answer("Нет доступа", show_alert=True)
+        return
+    if q.data.startswith("support:"):
+        parts = q.data.split(":")
+        action = parts[1]
+        if action == "home":
+            await q.edit_message_text("🆘 Чтобы открыть обращение, нажми «Поддержка» в меню.")
+        elif action == "reply" and len(parts) > 2:
+            tid = int(parts[2])
+            with connect() as db:
+                ticket = db.execute("SELECT user_id,status FROM support_tickets WHERE id=?", (tid,)).fetchone()
+            if not ticket or ticket["user_id"] != q.from_user.id or ticket["status"] != "open":
+                await q.edit_message_text("Тикет закрыт или не найден.")
+                return
+            context.user_data["support_reply"] = tid
+            await q.edit_message_text(f"✍️ Напиши сообщение для тикета #{tid}. Для отмены — «отмена».")
+        elif action == "view" and len(parts) > 2:
+            await send_support_ticket_view(q, context, int(parts[2]), owner=False)
         return
     if q.data.startswith("ui:"):
         parts = q.data.split(":")
