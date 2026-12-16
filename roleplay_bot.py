@@ -238,7 +238,7 @@ def system_prompt(uid=None):
 
 Правила: реагируй конкретно на последнее сообщение и продолжай текущую сцену. Не выдумывай внезапно рюкзаки, планы, встречи и события, которых не было в контексте. Не используй заготовки вроде «ты как раз вовремя» или «что нового?» без причины. Не начинай обычный диалог с повторного приветствия. Не пересказывай реплику пользователя; дай естественную реакцию и продвинь сцену на один небольшой шаг. Не управляй его персонажем и не приписывай ему мысли. Сохраняй манеру речи из канала, но не выдумывай факты о реальном человеке. Все персонажи в романтических или сексуальных сюжетах должны быть вымышленными совершеннолетними (18+). Соблюдай правила и ограничения выбранного API-провайдера."""
 
-async def ask_model(uid, prompt, image_data=None):
+async def ask_model(uid, prompt, image_data=None, save=True):
     msgs = [{"role": "system", "content": system_prompt(uid)}] + history(uid)
     content = prompt
     if image_data:
@@ -264,7 +264,8 @@ async def ask_model(uid, prompt, image_data=None):
     answer = str(answer).strip()
     if not answer:
         raise RuntimeError("Empty model response")
-    save_turn(uid, prompt, answer)
+    if save:
+        save_turn(uid, prompt, answer)
     return answer
 
 def admin_kb():
@@ -575,7 +576,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             source = "\n\n".join("Публикация " + str(i+1) + ": " + p[:1800] for i,p in enumerate(posts))
             analysis = ("Проанализируй публичные публикации. Составь компактный профиль персонажа: характер, манера речи, длина фраз, лексика, юмор, эмоциональность, интересы и повторяющиеся темы. Разделяй наблюдения и предположения, не выдумывай биографию. Не копируй посты дословно.\n\n" + source)
             await context.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
-            result = await ask_model(user.id, analysis)
+            result = await ask_model(user.id, analysis, save=False)
             profile, scenario = get_profile(user.id)
             profile["channel_url"] = "https://t.me/" + channel
             profile["channel_profile"] = result[:10000]
