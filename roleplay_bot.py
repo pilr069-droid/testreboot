@@ -1,0 +1,367 @@
+import os
+import sqlite3
+import logging
+from pathlib import Path
+from datetime import datetime, timezone
+
+import httpx
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.constants import ChatAction
+from telegram.ext import (
+    Application, ApplicationBuilder, CommandHandler, CallbackQueryHandler,
+    MessageHandler, ContextTypes, filters,
+)
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
+ADMIN_ID_RAW = os.getenv("ADMIN_ID", "").strip()
+ADMIN_ID = int(ADMIN_ID_RAW) if ADMIN_ID_RAW.isdigit() else None
+MODEL_DEFAULT = os.getenv("OPENROUTER_MODEL", "openrouter/auto").strip()
+DB_PATH = Path(os.getenv("DB_PATH", "/data/roleplay.sqlite3"))
+MAX_HISTORY = max(4, min(80, int(os.getenv("MAX_HISTORY_MESSAGES", "30"))))
+MAX_MESSAGE = 6000
+MAX_REPLY_TOKENS = max(128, min(4000, int(os.getenv("MAX_REPLY_TOKENS", "1400"))))
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
+                    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+log = logging.getLogger("roleplay-bot")
+
+if not BOT_TOKEN:
+    raise RuntimeError("Set BOT_TOKEN for the roleplay service")
+if not OPENROUTER_API_KEY:
+    raise RuntimeError("Set OPENROUTER_API_KEY for the roleplay service")
+if ADMIN_ID is None:
+    raise RuntimeError("Set your numeric Telegram ADMIN_ID")
+
+DEFAULTS = {
+    "character_name": "Алекс",
+    "personality": "Живой, самостоятельный персонаж с собственными взглядами, эмоциями и манерой речи.",
+    "appearance": "",
+    "backstory": "",
+    "world": "Современный вымышленный мир. Сюжет развивается вместе с действиями участников.",
+    "style": "Пиши естественно, атмосферно и выразительно. Не управляй персонажем пользователя и не описывай его мысли за него. Не повторяй одни и те же вступления.",
+    "model": MODEL_DEFAULT,
+    "temperature": "0.9",
+}
+
+def connect():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(DB_PATH, timeout=30)
+    db.row_factory = sqlite3.Row
+    return db
+
+def init_db():
+    with connect() as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("""CREATE TABLE IF NOT EXISTS users(
+            user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT,
+            joined_at TEXT NOT NULL, last_seen TEXT NOT NULL,
+            blocked INTEGER NOT NULL DEFAULT 0, messages_count INTEGER NOT NULL DEFAULT 0)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS messages(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+            role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)""")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_messages_user ON messages(user_id,id)")
+        db.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
+        for k, v in DEFAULTS.items():
+            db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+def admin(uid):
+    return uid == ADMIN_ID
+
+def setting(key):
+    with connect() as db:
+        row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else DEFAULTS.get(key, "")
+
+def set_setting(key, value):
+    with connect() as db:
+        db.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+def register(user):
+    stamp = now()
+    with connect() as db:
+        db.execute("""INSERT INTO users(user_id,username,first_name,joined_at,last_seen)
+            VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET
+            username=excluded.username,first_name=excluded.first_name,last_seen=excluded.last_seen""",
+            (user.id, user.username or "", user.first_name or "", stamp, stamp))
+        row = db.execute("SELECT blocked FROM users WHERE user_id=?", (user.id,)).fetchone()
+    return bool(row["blocked"])
+
+def history(uid):
+    with connect() as db:
+        rows = db.execute("SELECT role,content FROM messages WHERE user_id=? ORDER BY id DESC LIMIT ?",
+                          (uid, MAX_HISTORY)).fetchall()
+    return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
+
+def save_turn(uid, prompt, answer):
+    stamp = now()
+    with connect() as db:
+        db.executemany("INSERT INTO messages(user_id,role,content,created_at) VALUES(?,?,?,?)",
+                       [(uid, "user", prompt, stamp), (uid, "assistant", answer, stamp)])
+        db.execute("UPDATE users SET messages_count=messages_count+1,last_seen=? WHERE user_id=?", (stamp, uid))
+
+def clear_history(uid):
+    with connect() as db:
+        db.execute("DELETE FROM messages WHERE user_id=?", (uid,))
+
+def system_prompt():
+    return f"""Ты — персонаж {setting('character_name')} в интерактивной художественной ролевой истории.
+
+ХАРАКТЕР:
+{setting('personality')}
+
+ВНЕШНОСТЬ:
+{setting('appearance') or 'Не задана.'}
+
+ПРЕДЫСТОРИЯ:
+{setting('backstory') or 'Не задана.'}
+
+МИР И СЮЖЕТ:
+{setting('world')}
+
+СТИЛЬ:
+{setting('style')}
+
+Правила: отвечай на действия и реплики пользователя как участник сцены; не управляй его персонажем, не приписывай ему мысли и решения; сохраняй непрерывность событий и уже установленные факты; избегай шаблонных повторов. Все персонажи в романтических или сексуальных сюжетах должны быть вымышленными совершеннолетними (18+). Соблюдай правила и ограничения выбранного API-провайдера."""
+
+async def ask_model(uid, prompt):
+    msgs = [{"role": "system", "content": system_prompt()}] + history(uid)
+    msgs.append({"role": "user", "content": prompt})
+    try:
+        temp = float(setting("temperature"))
+    except ValueError:
+        temp = 0.9
+    payload = {"model": setting("model") or MODEL_DEFAULT, "messages": msgs,
+               "temperature": max(0.0, min(1.5, temp)), "max_tokens": MAX_REPLY_TOKENS}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=20)) as client:
+        response = await client.post("https://openrouter.ai/api/v1/chat/completions",
+            headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}",
+                     "Content-Type": "application/json", "HTTP-Referer": "https://railway.app",
+                     "X-Title": "Roleplay Telegram Bot"}, json=payload)
+        response.raise_for_status()
+        data = response.json()
+    answer = data["choices"][0]["message"]["content"]
+    if isinstance(answer, list):
+        answer = "".join(p.get("text", "") for p in answer if isinstance(p, dict))
+    answer = str(answer).strip()
+    if not answer:
+        raise RuntimeError("Empty model response")
+    save_turn(uid, prompt, answer)
+    return answer
+
+def admin_kb():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📊 Статистика", callback_data="adm:stats"),
+         InlineKeyboardButton("👥 Пользователи", callback_data="adm:users")],
+        [InlineKeyboardButton("🧍 Персонаж", callback_data="adm:character"),
+         InlineKeyboardButton("🌍 Мир и сюжет", callback_data="adm:world")],
+        [InlineKeyboardButton("✍️ Стиль", callback_data="adm:style"),
+         InlineKeyboardButton("🧠 Модель", callback_data="adm:model")],
+        [InlineKeyboardButton("🌡 Температура", callback_data="adm:temperature")],
+        [InlineKeyboardButton("🚫 Блок", callback_data="adm:block"),
+         InlineKeyboardButton("🔓 Разблок", callback_data="adm:unblock")],
+        [InlineKeyboardButton("🧹 История юзера", callback_data="adm:clear"),
+         InlineKeyboardButton("📢 Рассылка", callback_data="adm:broadcast")],
+    ])
+
+def admin_home():
+    return (f"👑 ПАНЕЛЬ ВЛАДЕЛЬЦА\n\nПерсонаж: {setting('character_name')}\n"
+            f"Модель: {setting('model')}\nТемпература: {setting('temperature')}\n\nВыбери действие.")
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_chat.type != "private":
+        return
+    blocked = register(update.effective_user)
+    if blocked and not admin(update.effective_user.id):
+        await update.message.reply_text("⛔ Доступ к боту ограничен администрацией.")
+        return
+    await update.message.reply_text(
+        f"Привет. Я {setting('character_name')}.\n\nОпиши действие или реплику своего персонажа — начнём историю.\n"
+        "/reset — начать заново; /help — помощь.")
+
+async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("Пиши действия и реплики своего персонажа.\n/reset — очистить личную историю.\n/help — помощь.")
+
+async def reset_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    register(update.effective_user)
+    clear_history(update.effective_user.id)
+    await update.message.reply_text("🧹 Твоя история очищена.")
+
+async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not admin(update.effective_user.id):
+        return
+    context.user_data.pop("admin_action", None)
+    await update.message.reply_text(admin_home(), reply_markup=admin_kb())
+
+async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    if not admin(q.from_user.id):
+        return
+    action = q.data.split(":", 1)[1]
+    if action == "stats":
+        with connect() as db:
+            total = db.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
+            blocked = db.execute("SELECT COUNT(*) n FROM users WHERE blocked=1").fetchone()["n"]
+            msgs = db.execute("SELECT COUNT(*) n FROM messages").fetchone()["n"]
+            today = datetime.now(timezone.utc).date().isoformat()
+            active = db.execute("SELECT COUNT(*) n FROM users WHERE last_seen>=?", (today,)).fetchone()["n"]
+        await q.edit_message_text(f"📊 СТАТИСТИКА\nПользователей: {total}\nАктивны сегодня: {active}\nЗаблокированы: {blocked}\nСообщений в памяти: {msgs}",
+                                  reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Назад", callback_data="adm:home")]]))
+        return
+    if action == "users":
+        with connect() as db:
+            rows = db.execute("SELECT user_id,username,first_name,messages_count,blocked FROM users ORDER BY last_seen DESC LIMIT 20").fetchall()
+        lines = [f"{('@'+r['username']) if r['username'] else (r['first_name'] or 'без имени')} · ID {r['user_id']} · {r['messages_count']} сообщ. · {'🚫' if r['blocked'] else '🟢'}" for r in rows]
+        await q.edit_message_text("👥 ПОСЛЕДНИЕ ПОЛЬЗОВАТЕЛИ\n\n" + ("\n".join(lines) or "Пользователей пока нет."),
+                                  reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Назад", callback_data="adm:home")]]))
+        return
+    edits = {
+        "character": (["character_name","personality","appearance","backstory"],
+                      ["Новое имя персонажа:", "Характер и манера поведения:", "Внешность (или «нет»):", "Предыстория (или «нет»):"]),
+        "world": (["world"], ["Опиши мир и основу сюжета:"]),
+        "style": (["style"], ["Опиши стиль ответов:"]),
+        "model": (["model"], ["Отправь точный model ID OpenRouter:"]),
+        "temperature": (["temperature"], ["Температура от 0 до 1.5 (например 0.9):"]),
+    }
+    if action in edits:
+        keys, prompts = edits[action]
+        context.user_data["admin_action"] = {"kind":"edit", "keys":keys, "prompts":prompts, "index":0}
+        await q.edit_message_text(prompts[0] + (" Напиши «нет», если поле необязательно." if action == "character" and keys[0] == "appearance" else ""),
+                                  reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Отмена", callback_data="adm:home")]]))
+        return
+    if action in ("block","unblock","clear"):
+        context.user_data["admin_action"] = {"kind":action}
+        prompt = {"block":"Введи Telegram ID для блокировки:", "unblock":"Введи Telegram ID для разблокировки:", "clear":"Введи Telegram ID, чью историю очистить:"}[action]
+        await q.edit_message_text(prompt, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Отмена", callback_data="adm:home")]]))
+        return
+    if action == "broadcast":
+        context.user_data["admin_action"] = {"kind":"broadcast"}
+        await q.edit_message_text("Отправь текст рассылки:", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Отмена", callback_data="adm:home")]]))
+        return
+    if action == "home":
+        context.user_data.pop("admin_action", None)
+        await q.edit_message_text(admin_home(), reply_markup=admin_kb())
+
+async def admin_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    state = context.user_data.get("admin_action")
+    if not state or not admin(update.effective_user.id):
+        return False
+    value = (update.message.text or "").strip()
+    if not value:
+        await update.message.reply_text("Отправь текстовое значение.")
+        return True
+    kind = state["kind"]
+    if kind == "edit":
+        key = state["keys"][state["index"]]
+        if len(value) > 12000:
+            await update.message.reply_text("Слишком длинно: максимум 12 000 символов.")
+            return True
+        if value.lower() == "нет" and key in ("appearance","backstory"):
+            value = ""
+        if key == "temperature":
+            try:
+                number = float(value)
+                if not 0 <= number <= 1.5: raise ValueError()
+                value = str(number)
+            except ValueError:
+                await update.message.reply_text("Нужно число от 0 до 1.5.")
+                return True
+        set_setting(key, value)
+        state["index"] += 1
+        if state["index"] < len(state["keys"]):
+            await update.message.reply_text(state["prompts"][state["index"]])
+        else:
+            context.user_data.pop("admin_action", None)
+            await update.message.reply_text("✅ Сохранено.", reply_markup=admin_kb())
+        return True
+    if kind in ("block","unblock","clear"):
+        if not value.isdigit():
+            await update.message.reply_text("Нужен числовой Telegram ID.")
+            return True
+        uid = int(value)
+        if uid == ADMIN_ID:
+            await update.message.reply_text("Владельца нельзя заблокировать или очистить этой командой.")
+            return True
+        with connect() as db:
+            if kind == "block":
+                db.execute("UPDATE users SET blocked=1 WHERE user_id=?", (uid,))
+                result = "Пользователь заблокирован."
+            elif kind == "unblock":
+                db.execute("UPDATE users SET blocked=0 WHERE user_id=?", (uid,))
+                result = "Пользователь разблокирован."
+            else:
+                db.execute("DELETE FROM messages WHERE user_id=?", (uid,))
+                result = "История пользователя очищена."
+        context.user_data.pop("admin_action", None)
+        await update.message.reply_text("✅ " + result, reply_markup=admin_kb())
+        return True
+    if kind == "broadcast":
+        context.user_data.pop("admin_action", None)
+        with connect() as db:
+            rows = db.execute("SELECT user_id FROM users WHERE blocked=0").fetchall()
+        status = await update.message.reply_text("📢 Рассылка запущена…")
+        sent = failed = 0
+        for row in rows:
+            try:
+                await context.bot.send_message(row["user_id"], value)
+                sent += 1
+            except Exception as exc:
+                failed += 1
+                log.warning("Broadcast failed: %s", type(exc).__name__)
+        await status.edit_text(f"Готово. Доставлено: {sent}; ошибок: {failed}.", reply_markup=admin_kb())
+        return True
+    return False
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.effective_user or update.effective_chat.type != "private":
+        return
+    user = update.effective_user
+    if admin(user.id) and await admin_input(update, context):
+        return
+    blocked = register(user)
+    if blocked and not admin(user.id):
+        await update.message.reply_text("⛔ Доступ к боту ограничен администрацией.")
+        return
+    prompt = (update.message.text or "").strip()
+    if not prompt:
+        await update.message.reply_text("Пока принимаю только текстовые сообщения.")
+        return
+    if len(prompt) > MAX_MESSAGE:
+        await update.message.reply_text(f"Сообщение слишком длинное. Максимум {MAX_MESSAGE} символов.")
+        return
+    await context.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
+    try:
+        answer = await ask_model(user.id, prompt)
+    except httpx.HTTPStatusError as exc:
+        log.exception("OpenRouter HTTP %s", exc.response.status_code)
+        await update.message.reply_text(f"⚠️ Ошибка модели (HTTP {exc.response.status_code}). Проверь модель и баланс OpenRouter.")
+        return
+    except Exception:
+        log.exception("Model request failed")
+        await update.message.reply_text("⚠️ Не получилось получить ответ. Попробуй позже.")
+        return
+    for i in range(0, len(answer), 3900):
+        await update.message.reply_text(answer[i:i+3900])
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    log.exception("Unhandled Telegram error", exc_info=context.error)
+
+def main():
+    init_db()
+    app: Application = ApplicationBuilder().token(BOT_TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CommandHandler("reset", reset_cmd))
+    app.add_handler(CommandHandler("admin", admin_cmd))
+    app.add_handler(CallbackQueryHandler(admin_callback, pattern=r"^adm:"))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    app.add_error_handler(error_handler)
+    log.info("Roleplay bot starting; DB=%s; model=%s", DB_PATH, setting("model"))
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+if __name__ == "__main__":
+    main()
