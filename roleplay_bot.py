@@ -525,6 +525,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🧍 Мой персонаж": "profile",
         "🌍 Выбрать сюжет": "scenarios",
         "⚙️ Настройки": "settings",
+        "📡 Изучить канал": "channel",
+        "🖼 Фото персонажа": "photo",
         "🧹 Новый эпизод": "reset",
         "❔ Помощь": "help",
     }
@@ -541,7 +543,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("🌍 Выбери мир:", reply_markup=scenarios_inline())
         elif action == "settings":
             profile, scenario = get_profile(user.id)
-            await update.message.reply_text(f"⚙️ Настройки\nМир: {scenario}\nПерсонаж: {profile.get('name') or 'не создан'}", reply_markup=profile_inline())
+            await update.message.reply_text(f"⚙️ Настройки\nМир: {scenario}\nСтиль: {profile.get('reply_style')}\nКанал: {profile.get('channel_url') or 'не подключён'}", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎨 Стили", callback_data="ui:styles")],[InlineKeyboardButton("📡 Канал", callback_data="ui:channel")]]))
+        elif action == "channel":
+            context.user_data["await_channel_url"] = True
+            await update.message.reply_text("📡 Пришли публичную ссылку на канал (t.me/name).")
+        elif action == "photo":
+            await update.message.reply_text("🖼 Отправь фотографию сюда. Можешь добавить подпись с вопросом или описанием.")
         elif action == "reset":
             clear_history(user.id)
             await update.message.reply_text("🧹 История очищена. Профиль персонажа сохранён.", reply_markup=main_menu())
