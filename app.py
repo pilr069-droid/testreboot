@@ -3297,6 +3297,112 @@ async def send_business_notice(context, connection_id, chat_id, owner_id, text):
     return False
 
 
+def build_owner_diagnostics_report() -> str:
+  """Build a factual, owner-only report from Neurokhram's retained state."""
+  now = dt.datetime.now(dt.timezone.utc)
+  logs = [
+      item for item in DB.get("request_logs", [])
+      if isinstance(item, dict)
+  ]
+  logs.sort(key=lambda item: str(item.get("at", "")), reverse=True)
+  logs_24h = [
+      item for item in logs
+      if (parse_dt(item.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc))
+      >= now - dt.timedelta(hours=24)
+  ]
+  logs_7d = [
+      item for item in logs
+      if (parse_dt(item.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc))
+      >= now - dt.timedelta(days=7)
+  ]
+
+  connections = DB.get("business_connections", {})
+  connections = connections if isinstance(connections, dict) else {}
+  active = [
+      (cid, info) for cid, info in connections.items()
+      if isinstance(info, dict) and info.get("enabled")
+  ]
+  readable = [
+      (cid, info) for cid, info in active
+      if info.get("can_read_messages")
+  ]
+  replyable = [
+      (cid, info) for cid, info in active
+      if info.get("can_reply")
+  ]
+
+  chats = DB.get("business_chat_context", {})
+  chats = chats if isinstance(chats, dict) else {}
+  chat_rows = []
+  for key, messages in chats.items():
+    if not isinstance(messages, list):
+      continue
+    recent = [
+        row for row in messages
+        if isinstance(row, dict)
+        and (parse_dt(row.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc))
+        >= now - dt.timedelta(days=7)
+    ]
+    if recent:
+      chat_id = str(key).rsplit(":", 1)[-1]
+      last = max(recent, key=lambda row: str(row.get("at", "")))
+      chat_rows.append((str(last.get("at", "")), chat_id, len(recent), last))
+  chat_rows.sort(reverse=True)
+
+  lines = [
+      "🔎 ДИАГНОСТИКА НЕЙРОХРАМА",
+      "",
+      "🧾 ЖУРНАЛ ЗАПРОСОВ:",
+      f"• Сохранено записей: {len(logs)} (лимит 2000, срок хранения до 30 дней)",
+      f"• За 24 часа: {len(logs_24h)}",
+      f"• За 7 дней: {len(logs_7d)}",
+      "• Последние запросы:",
+  ]
+  if logs:
+    for item in logs[:10]:
+      stamp = str(item.get("at", "—"))[:16].replace("T", " ")
+      who = "@" + str(item.get("username")) if item.get("username") else "ID " + str(item.get("user_id", "—"))
+      prompt = " ".join(str(item.get("prompt", "")).split())[:180]
+      lines.append(f"  #{item.get('id', '—')} · {stamp} UTC · {who}\n  {prompt or '[пустой запрос]'}")
+  else:
+    lines.append("  Записей пока нет.")
+
+  lines += [
+      "",
+      "🔗 TELEGRAM BUSINESS / ЛИЧНЫЕ ЧАТЫ:",
+      f"• Записей о подключениях: {len(connections)}",
+      f"• Подключения включены: {len(active)}",
+      f"• Есть право читать сообщения: {len(readable)}",
+      f"• Есть право отвечать: {len(replyable)}",
+      f"• Чатов с сохранённым контекстом за 7 дней: {len(chat_rows)}",
+  ]
+  if connections:
+    for cid, info in list(connections.items())[-5:]:
+      if not isinstance(info, dict):
+        continue
+      lines.append(
+          f"  • {str(cid)[:12]}…: "
+          f"{'включено' if info.get('enabled') else 'выключено'}, "
+          f"чтение={'да' if info.get('can_read_messages') else 'нет'}, "
+          f"ответ={'да' if info.get('can_reply') else 'нет'}"
+      )
+  else:
+    lines.append("  Сохранённых подключений не найдено.")
+  for stamp, chat_id, count, last in chat_rows[:5]:
+    lines.append(
+        f"  • Чат ID {chat_id}: {count} сообщений; последнее {stamp[:16].replace('T', ' ')} UTC"
+    )
+
+  lines += [
+      "",
+      "ℹ️ ВАЖНО:",
+      "• Журнал запросов содержит запросы к основной модели из обычного чата бота; команды .гпт Business в него отдельно не записываются.",
+      "• Контекст Business-чатов хранится до 7 дней, максимум 60 сообщений на чат и до 150 чатов.",
+      "• Это данные внутренней базы. Полные технические runtime/build-логи Railway здесь не хранятся и из этой команды не читаются.",
+  ]
+  return "\\n".join(lines)[:3800]
+
+
 async def handle_business_update(update: Update, context: ContextTypes.DEFAULT_TYPE):
   """Collect permitted Telegram Business private-chat text and run owner-only GPT analysis."""
   connection = update.business_connection
@@ -3407,6 +3513,11 @@ async def handle_business_update(update: Update, context: ContextTypes.DEFAULT_T
     return
 
   instruction = raw_text[4:].strip()
+  diagnostic_terms = ("лог", "журнал", "запрос", "подключ", "личн", "business", "нейрохрам", "диагност")
+  if any(term in instruction.lower() for term in diagnostic_terms):
+    report = build_owner_diagnostics_report()
+    await send_business_notice(context, connection_id, message.chat.id, owner_id, report)
+    return
   if not instruction:
     instruction = "Разбери переписку с юридической точки зрения по законодательству Республики Беларусь."
   transcript = "\n".join(
