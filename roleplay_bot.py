@@ -1,10 +1,13 @@
 import os
 import sqlite3
 import logging
+import base64
+import re
 from pathlib import Path
 from datetime import datetime, timezone
 
 import httpx
+from bs4 import BeautifulSoup
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
 from telegram.constants import ChatAction
 from telegram.ext import (
@@ -42,6 +45,7 @@ DEFAULTS = {
     "style": "Пиши естественно, атмосферно и выразительно. Не управляй персонажем пользователя и не описывай его мысли за него. Не повторяй одни и те же вступления.",
     "model": MODEL_DEFAULT,
     "temperature": "0.9",
+    "vision_model": os.getenv("OPENROUTER_VISION_MODEL", "google/gemini-2.5-flash"),
 }
 
 def connect():
@@ -114,17 +118,22 @@ def get_profile(uid):
     with connect() as db:
         row = db.execute("SELECT profile_json,scenario FROM user_profiles WHERE user_id=?", (uid,)).fetchone()
     if not row:
-        return {"name":"","appearance":"","personality":"","backstory":""}, "Свободная история"
+        return {"name":"","appearance":"","personality":"","backstory":"","channel_url":"","channel_profile":"","reply_style":"💬 Живой чат","detail":"Средне"}, "Свободная история"
     try:
         profile = json.loads(row["profile_json"])
     except Exception:
         profile = {}
+    profile.setdefault("channel_url", "")
+    profile.setdefault("channel_profile", "")
+    profile.setdefault("reply_style", "💬 Живой чат")
+    profile.setdefault("detail", "Средне")
     return profile, row["scenario"] or "Свободная история"
 
 def save_profile(uid, profile=None, scenario=None):
     import json
     old_profile, old_scenario = get_profile(uid)
     profile = profile if profile is not None else old_profile
+    for k, v in old_profile.items(): profile.setdefault(k, v)
     scenario = scenario if scenario is not None else old_scenario
     with connect() as db:
         db.execute("""INSERT INTO user_profiles(user_id,profile_json,scenario) VALUES(?,?,?)
@@ -135,6 +144,7 @@ def main_menu():
     return ReplyKeyboardMarkup([
         [KeyboardButton("🎭 Начать ролевую"), KeyboardButton("🧍 Мой персонаж")],
         [KeyboardButton("🌍 Выбрать сюжет"), KeyboardButton("⚙️ Настройки")],
+        [KeyboardButton("📡 Изучить канал"), KeyboardButton("🖼 Фото персонажа")],
         [KeyboardButton("🧹 Новый эпизод"), KeyboardButton("❔ Помощь")],
     ], resize_keyboard=True, input_field_placeholder="Напиши действие или выбери меню…")
 
@@ -146,6 +156,26 @@ def welcome_inline():
         [InlineKeyboardButton("⚙️ Настройки", callback_data="ui:settings"),
          InlineKeyboardButton("📖 Как играть", callback_data="ui:help")],
     ])
+
+
+STYLE_PRESETS = {
+ "chat": ("💬 Живой чат", "Пиши как живой человек в Telegram: естественно, чаще коротко, без литературных описаний каждого жеста."),
+ "novel": ("📖 Литературный роман", "Литературный язык, выразительные детали и атмосфера без вычурности."),
+ "cinema": ("🎬 Кинематографичный", "Визуальные детали, динамика, точные реплики и выразительные паузы."),
+ "anime": ("🌸 Аниме", "Энергичная подача и выразительные реакции без карикатурных повторов."),
+ "comedy": ("😂 Комедия", "Ирония и уместные шутки; не превращай каждую реплику в стендап."),
+ "dark": ("🖤 Мрачный реализм", "Сдержанная мрачная атмосфера, психологическая глубина и реалистичные последствия."),
+ "romance": ("💕 Романтика", "Тонкие эмоции, химия, подтекст и естественное развитие отношений; не форсируй близость."),
+ "drama": ("🎭 Психологическая драма", "Сложные эмоции, неоднозначные мотивы и последовательное развитие характера."),
+ "action": ("⚔️ Экшен", "Быстрый темп, ясные действия, напряжение и динамичные сцены."),
+ "horror": ("🕯️ Мистика и хоррор", "Тревожная атмосфера, неизвестность и постепенное раскрытие угрозы."),
+ "real": ("🧊 Сухой реализм", "Минимум украшений, точные формулировки и естественные реакции."),
+ "sarcasm": ("😏 Сарказм", "Острый язык и сухая ирония по ситуации, без постоянной токсичности.")
+}
+def styles_inline():
+    rows = [[InlineKeyboardButton(v[0], callback_data="ui:style:"+k)] for k,v in STYLE_PRESETS.items()]
+    rows.append([InlineKeyboardButton("⬅️ Назад", callback_data="ui:settings")])
+    return InlineKeyboardMarkup(rows)
 
 def profile_inline():
     return InlineKeyboardMarkup([
@@ -201,17 +231,25 @@ def system_prompt(uid=None):
 Характер: {(get_profile(uid)[0].get('personality') or 'Не задан') if uid else 'Не задан'}
 Предыстория: {(get_profile(uid)[0].get('backstory') or 'Не задана') if uid else 'Не задана'}
 СЦЕНАРИЙ: {get_profile(uid)[1] if uid else 'Свободная история'}
+ПРОФИЛЬ ПО ПУБЛИЧНОМУ КАНАЛУ:
+{get_profile(uid)[0].get('channel_profile') or 'Канал не подключён.' if uid else 'Канал не подключён.'}
+МАНЕРА:
+{next((v[1] for v in STYLE_PRESETS.values() if v[0] == get_profile(uid)[0].get('reply_style')), STYLE_PRESETS['chat'][1]) if uid else STYLE_PRESETS['chat'][1]}
 
-Правила: отвечай на действия и реплики пользователя как участник сцены; не управляй его персонажем, не приписывай ему мысли и решения; сохраняй непрерывность событий и уже установленные факты; избегай шаблонных повторов. Все персонажи в романтических или сексуальных сюжетах должны быть вымышленными совершеннолетними (18+). Соблюдай правила и ограничения выбранного API-провайдера."""
+Правила: реагируй конкретно на последнее сообщение и продолжай текущую сцену. Не выдумывай внезапно рюкзаки, планы, встречи и события, которых не было в контексте. Не используй заготовки вроде «ты как раз вовремя» или «что нового?» без причины. Не начинай обычный диалог с повторного приветствия. Не пересказывай реплику пользователя; дай естественную реакцию и продвинь сцену на один небольшой шаг. Не управляй его персонажем и не приписывай ему мысли. Сохраняй манеру речи из канала, но не выдумывай факты о реальном человеке. Все персонажи в романтических или сексуальных сюжетах должны быть вымышленными совершеннолетними (18+). Соблюдай правила и ограничения выбранного API-провайдера."""
 
-async def ask_model(uid, prompt):
+async def ask_model(uid, prompt, image_data=None):
     msgs = [{"role": "system", "content": system_prompt(uid)}] + history(uid)
-    msgs.append({"role": "user", "content": prompt})
+    content = prompt
+    if image_data:
+        content = [{"type":"text","text":prompt or "Проанализируй изображение и опиши полезные для персонажа детали."},
+                   {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+image_data}}]
+    msgs.append({"role": "user", "content": content})
     try:
         temp = float(setting("temperature"))
     except ValueError:
         temp = 0.9
-    payload = {"model": setting("model") or MODEL_DEFAULT, "messages": msgs,
+    payload = {"model": (setting("vision_model") if image_data else setting("model")) or MODEL_DEFAULT, "messages": msgs,
                "temperature": max(0.0, min(1.5, temp)), "max_tokens": MAX_REPLY_TOKENS}
     async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=20)) as client:
         response = await client.post("https://openrouter.ai/api/v1/chat/completions",
