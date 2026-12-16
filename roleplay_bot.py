@@ -5,7 +5,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 import httpx
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
 from telegram.constants import ChatAction
 from telegram.ext import (
     Application, ApplicationBuilder, CommandHandler, CallbackQueryHandler,
@@ -62,6 +62,7 @@ def init_db():
             role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)""")
         db.execute("CREATE INDEX IF NOT EXISTS idx_messages_user ON messages(user_id,id)")
         db.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS user_profiles(user_id INTEGER PRIMARY KEY, profile_json TEXT NOT NULL, scenario TEXT NOT NULL)")
         for k, v in DEFAULTS.items():
             db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
 
@@ -107,7 +108,76 @@ def clear_history(uid):
     with connect() as db:
         db.execute("DELETE FROM messages WHERE user_id=?", (uid,))
 
-def system_prompt():
+
+def get_profile(uid):
+    import json
+    with connect() as db:
+        row = db.execute("SELECT profile_json,scenario FROM user_profiles WHERE user_id=?", (uid,)).fetchone()
+    if not row:
+        return {"name":"","appearance":"","personality":"","backstory":""}, "Свободная история"
+    try:
+        profile = json.loads(row["profile_json"])
+    except Exception:
+        profile = {}
+    return profile, row["scenario"] or "Свободная история"
+
+def save_profile(uid, profile=None, scenario=None):
+    import json
+    old_profile, old_scenario = get_profile(uid)
+    profile = profile if profile is not None else old_profile
+    scenario = scenario if scenario is not None else old_scenario
+    with connect() as db:
+        db.execute("""INSERT INTO user_profiles(user_id,profile_json,scenario) VALUES(?,?,?)
+            ON CONFLICT(user_id) DO UPDATE SET profile_json=excluded.profile_json,scenario=excluded.scenario""",
+            (uid, json.dumps(profile, ensure_ascii=False), scenario))
+
+def main_menu():
+    return ReplyKeyboardMarkup([
+        [KeyboardButton("🎭 Начать ролевую"), KeyboardButton("🧍 Мой персонаж")],
+        [KeyboardButton("🌍 Выбрать сюжет"), KeyboardButton("⚙️ Настройки")],
+        [KeyboardButton("🧹 Новый эпизод"), KeyboardButton("❔ Помощь")],
+    ], resize_keyboard=True, input_field_placeholder="Напиши действие или выбери меню…")
+
+def welcome_inline():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✨ Создать персонажа", callback_data="ui:profile")],
+        [InlineKeyboardButton("🎬 Выбрать сюжет", callback_data="ui:scenarios"),
+         InlineKeyboardButton("⚡ Быстрый старт", callback_data="ui:quick")],
+        [InlineKeyboardButton("⚙️ Настройки", callback_data="ui:settings"),
+         InlineKeyboardButton("📖 Как играть", callback_data="ui:help")],
+    ])
+
+def profile_inline():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✏️ Изменить персонажа", callback_data="ui:profile")],
+        [InlineKeyboardButton("🌍 Выбрать сюжет", callback_data="ui:scenarios")],
+        [InlineKeyboardButton("⬅️ Главное меню", callback_data="ui:home")],
+    ])
+
+SCENARIOS = [
+    "Фэнтези: магия, древние королевства, тайны и приключения.",
+    "Киберпанк: мегаполис будущего, корпорации и подполье.",
+    "Детектив: загадочное дело, улики и расследование.",
+    "Повседневность: современный мир, отношения и события.",
+    "Научная фантастика: космос, экспедиции и неизвестные цивилизации.",
+    "Постапокалипсис: выживание и поиск убежища.",
+    "Свободная история",
+]
+
+def scenarios_inline():
+    labels = ["🧙 Фэнтези","🌃 Киберпанк","🕵️ Детектив","🏙 Повседневность","🚀 Космос","🧟 Постапокалипсис","📝 Свободная история"]
+    rows = [[InlineKeyboardButton(label, callback_data=f"ui:scenario:{i}")] for i,label in enumerate(labels)]
+    rows.append([InlineKeyboardButton("⬅️ Главное меню", callback_data="ui:home")])
+    return InlineKeyboardMarkup(rows)
+
+PROFILE_STEPS = [
+    ("name", "Как зовут твоего персонажа?"),
+    ("appearance", "Опиши внешность. Можно написать «пропустить»."),
+    ("personality", "Какой у него характер?"),
+    ("backstory", "Краткая предыстория. Можно написать «пропустить»."),
+]
+
+def system_prompt(uid=None):
     return f"""Ты — персонаж {setting('character_name')} в интерактивной художественной ролевой истории.
 
 ХАРАКТЕР:
@@ -125,10 +195,17 @@ def system_prompt():
 СТИЛЬ:
 {setting('style')}
 
+ПЕРСОНАЖ ПОЛЬЗОВАТЕЛЯ:
+{(get_profile(uid)[0].get('name') or 'Не задан') if uid else 'Не задан'}
+Внешность: {(get_profile(uid)[0].get('appearance') or 'Не задана') if uid else 'Не задана'}
+Характер: {(get_profile(uid)[0].get('personality') or 'Не задан') if uid else 'Не задан'}
+Предыстория: {(get_profile(uid)[0].get('backstory') or 'Не задана') if uid else 'Не задана'}
+СЦЕНАРИЙ: {get_profile(uid)[1] if uid else 'Свободная история'}
+
 Правила: отвечай на действия и реплики пользователя как участник сцены; не управляй его персонажем, не приписывай ему мысли и решения; сохраняй непрерывность событий и уже установленные факты; избегай шаблонных повторов. Все персонажи в романтических или сексуальных сюжетах должны быть вымышленными совершеннолетними (18+). Соблюдай правила и ограничения выбранного API-провайдера."""
 
 async def ask_model(uid, prompt):
-    msgs = [{"role": "system", "content": system_prompt()}] + history(uid)
+    msgs = [{"role": "system", "content": system_prompt(uid)}] + history(uid)
     msgs.append({"role": "user", "content": prompt})
     try:
         temp = float(setting("temperature"))
