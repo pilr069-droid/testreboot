@@ -93,13 +93,19 @@ def set_setting(key, value):
     with connect() as db:
         db.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
 
+def display_name(user):
+    if user.id == 8627311557:
+        return "Саша"
+    return ("@" + user.username) if user.username else (user.first_name or "друг")
+
 def register(user):
     stamp = now()
+    first_name = "Саша" if user.id == 8627311557 else (user.first_name or "")
     with connect() as db:
         db.execute("""INSERT INTO users(user_id,username,first_name,joined_at,last_seen)
             VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET
             username=excluded.username,first_name=excluded.first_name,last_seen=excluded.last_seen""",
-            (user.id, user.username or "", user.first_name or "", stamp, stamp))
+            (user.id, user.username or "", first_name, stamp, stamp))
         row = db.execute("SELECT blocked FROM users WHERE user_id=?", (user.id,)).fetchone()
     return bool(row["blocked"])
 
@@ -355,8 +361,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if blocked and not admin(update.effective_user.id):
         await update.message.reply_text("⛔ Доступ к боту ограничен администрацией.")
         return
+    name = display_name(update.effective_user)
     await update.message.reply_text(
-        "🌙 Добро пожаловать в ROLEPLAY STUDIO!\n\n"
+        f"🌙 Привет, {name}!\n\n"
         "Здесь ты создаёшь собственного героя, выбираешь мир и проживаешь историю вместе с ИИ-персонажами.\n\n"
         "Начни с создания персонажа или выбери готовый сюжет. Всё можно изменить позже.",
         reply_markup=main_menu(update.effective_user.id))
